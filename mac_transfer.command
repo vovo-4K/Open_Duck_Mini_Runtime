@@ -83,6 +83,9 @@ FILES=(
   "scripts/record_data.py|scripts"
   "scripts/new_record_data.py|scripts"
   "example_config.json|."
+  # pip install -e . reads these; without them the duck keeps the old dependency list
+  "setup.cfg|."
+  "pyproject.toml|."
   # --- runtime library (mini_bdx_runtime package) ---
   "mini_bdx_runtime/mini_bdx_runtime/xbox_controller.py|mini_bdx_runtime/mini_bdx_runtime"
   "mini_bdx_runtime/mini_bdx_runtime/buttons.py|mini_bdx_runtime/mini_bdx_runtime"
