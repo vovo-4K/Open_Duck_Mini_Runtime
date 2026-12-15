@@ -440,6 +440,13 @@ def test_a_new_pause_mid_slew_freezes_the_offset_until_a_writer_returns():
     run_duck(scenario, action=0.0)
 
 
+def test_walk_opens_the_configured_servo_port():
+    def scenario(duck, post, state):
+        assert duck.hwi.usb_port == "/dev/serial0"
+        yield
+    run_duck(scenario, config={"servo_port": "/dev/serial0"})
+
+
 def test_imu_trim_reports_live_and_saved_separately():
     def scenario(duck, post, state):
         yield

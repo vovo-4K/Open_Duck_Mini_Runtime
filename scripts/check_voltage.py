@@ -1,8 +1,12 @@
 from pypot.feetech import FeetechSTS3215IO
 
+from mini_bdx_runtime.duck_config import SERVO_BAUD, configured_servo_port
+
+port = configured_servo_port()
+print(f"Servo bus {port} @ {SERVO_BAUD}")
 io = FeetechSTS3215IO(
-    "/dev/ttyACM0",
-    baudrate=1000000,
+    port,
+    baudrate=SERVO_BAUD,
     use_sync_read=True,
 )
 

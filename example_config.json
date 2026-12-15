@@ -1,6 +1,7 @@
 {
     "start_paused": false,
     "imu_upside_down": false,
+    "servo_port": "/dev/ttyACM0",
     "phase_frequency_factor_offset": 0.0,
     "web_ui": true,
     "web_port": 8080,

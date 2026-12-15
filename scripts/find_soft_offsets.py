@@ -140,6 +140,8 @@ def main():
     from mini_bdx_runtime.rustypot_position_hwi import HWI
     from mini_bdx_runtime.duck_config import DuckConfig
 
+    # Offsets stay at zero while measuring. The bus is still this duck's port.
+    servo_device = DuckConfig(ignore_default=True).servo_device
     dummy_config = DuckConfig(config_json_path=None, ignore_default=True)
 
     print("======")
@@ -152,7 +154,8 @@ def main():
         "Press any key to start. The robot will move to its zero position. Make sure it is safe to do so. At any time, press ctrl+c to stop, the motors will be turned off."
     )
 
-    hwi = HWI(dummy_config)
+    print(f"Servo bus {servo_device}")
+    hwi = HWI(dummy_config, servo_device)
 
     hwi.init_pos = hwi.zero_pos
     hwi.set_kds([0] * len(hwi.joints))

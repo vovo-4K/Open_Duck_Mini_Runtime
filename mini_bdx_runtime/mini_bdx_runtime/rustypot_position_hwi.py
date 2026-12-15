@@ -2,11 +2,11 @@ import time
 
 import numpy as np
 import rustypot
-from mini_bdx_runtime.duck_config import DuckConfig
+from mini_bdx_runtime.duck_config import SERVO_BAUD, DuckConfig, resolve_servo_port
 
 
 class HWI:
-    def __init__(self, duck_config: DuckConfig, usb_port: str = "/dev/ttyACM0"):
+    def __init__(self, duck_config: DuckConfig, usb_port=None):
 
         self.duck_config = duck_config
 
@@ -74,8 +74,16 @@ class HWI:
         self.kds = np.ones(len(self.joints)) * 0  # default kd
         self.low_torque_kps = np.ones(len(self.joints)) * 2
 
+        # None follows duck_config. An explicit port (CLI) overrides it.
+        if usb_port is None:
+            usb_port = getattr(duck_config, "servo_device", None) or resolve_servo_port(
+                None
+            )
+        else:
+            usb_port = resolve_servo_port(usb_port)
         self.usb_port = usb_port
-        self.io = rustypot.feetech(usb_port, 1000000)
+        self.io = rustypot.feetech(usb_port, SERVO_BAUD)
+        print(f"[hwi] servo bus {usb_port} @ {SERVO_BAUD}")
         # Last per-servo bus voltage (V) by joint name, filled by read_battery_handoff.
         # A servo far below the others points at a weak cable or connector on its leg.
         self.servo_voltages = {}
@@ -209,7 +217,7 @@ class HWI:
             gc.collect()
             time.sleep(0.02)
             from pypot.feetech import FeetechSTS3215IO
-            pio = FeetechSTS3215IO(self.usb_port, baudrate=1000000, use_sync_read=True)
+            pio = FeetechSTS3215IO(self.usb_port, baudrate=SERVO_BAUD, use_sync_read=True)
             try:
                 vv = pio.get_present_voltage(ids)
                 if vv:
@@ -238,10 +246,10 @@ class HWI:
             # ALWAYS re-acquire rustypot so control resumes, even if pypot errored.
             if self.io is None:
                 try:
-                    self.io = rustypot.feetech(self.usb_port, 1000000)
+                    self.io = rustypot.feetech(self.usb_port, SERVO_BAUD)
                 except Exception:  # noqa: BLE001 - one retry; losing the bus is fatal
                     time.sleep(0.1)
-                    self.io = rustypot.feetech(self.usb_port, 1000000)
+                    self.io = rustypot.feetech(self.usb_port, SERVO_BAUD)
                 try:  # re-assert gains (servos keep them across reconnect; belt+braces)
                     self.io.set_kps(list(self.joints.values()), self.kps)
                     self.io.set_kds(list(self.joints.values()), self.kds)
