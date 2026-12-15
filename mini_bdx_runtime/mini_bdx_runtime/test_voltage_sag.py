@@ -20,7 +20,9 @@ class FakeIO:
     stance = True
     instances = []
 
-    def __init__(self, *_, **__):
+    def __init__(self, port="/dev/ttyACM0", baudrate=1_000_000, use_sync_read=True):
+        self.port = port
+        self.baudrate = baudrate
         k = 78.0 if self.unit == "deg" else 1.37
         if not self.stance:
             k = 0.0
@@ -46,11 +48,30 @@ class FakeIO:
         self.closed = True
 
 
+def _install_servo_port_stub():
+    """The sag script asks duck_config for the bus. Give it the real resolver
+    without reading ~/duck_config.json (this machine is not a duck)."""
+    import duck_config as real
+
+    stub = types.ModuleType("mini_bdx_runtime.duck_config")
+    stub.SERVO_BAUD = real.SERVO_BAUD
+    stub.configured_servo_port = lambda explicit=None, config_json_path=None: (
+        real.resolve_servo_port(explicit)
+    )
+    pkg = sys.modules.get("mini_bdx_runtime")
+    if pkg is None:
+        pkg = types.ModuleType("mini_bdx_runtime")
+        pkg.__path__ = []
+        sys.modules["mini_bdx_runtime"] = pkg
+    sys.modules["mini_bdx_runtime.duck_config"] = stub
+
+
 def _run(argv, unit="deg", stance=True, answer="y"):
     FakeIO.unit, FakeIO.stance, FakeIO.instances = unit, stance, []
     sys.modules["pypot"] = types.ModuleType("pypot")
     sys.modules["pypot.feetech"] = types.ModuleType("pypot.feetech")
     sys.modules["pypot.feetech"].FeetechSTS3215IO = FakeIO
+    _install_servo_port_stub()
     lines = []
     vs.print = lambda *a: lines.append(" ".join(str(x) for x in a))
     vs.input = lambda *_: answer
@@ -117,6 +138,19 @@ def test_saying_no_moves_nothing():
 def test_amplitude_is_capped():
     code, text, io = _run(["--cycles", "1", "--period", "0.6", "--amplitude", "90", "--yes"])
     assert max(abs(g[13] - 78.0) for g in io.goals) <= vs.MAX_AMPLITUDE_DEG + 1e-6
+
+
+def test_default_port_is_the_usb_adapter_at_the_servo_baud():
+    code, text, io = _run(["--cycles", "1", "--yes"])
+    assert code == 0
+    assert io.port == "/dev/ttyACM0" and io.baudrate == 1_000_000
+
+
+def test_serial0_is_opened_at_the_same_baud():
+    code, text, io = _run(["--port", "serial0", "--cycles", "1", "--yes"])
+    assert code == 0
+    assert io.port == "/dev/serial0" and io.baudrate == 1_000_000
+    assert "Servo bus /dev/serial0" in text
 
 
 def test_verdicts():

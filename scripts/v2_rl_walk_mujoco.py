@@ -162,7 +162,7 @@ class RLWalk:
         self,
         onnx_model_path: str,
         duck_config_path: str = f"{HOME_DIR}/duck_config.json",
-        serial_port: str = "/dev/ttyACM0",
+        serial_port: str = None,
         control_freq: float = 50,
         pid=[30, 0, 0],
         action_scale=None,
@@ -2034,6 +2034,12 @@ if __name__ == "__main__":
         help="replay the observations from a previous run (can be from the robot or from mujoco)",
     )
     parser.add_argument("--cutoff_frequency", type=float, default=None)
+    parser.add_argument(
+        "--serial_port",
+        default=None,
+        help="Servo bus device, or usb / serial0. Overrides duck_config "
+        "servo_port (a /dev path; default /dev/ttyACM0). Baud stays 1000000.",
+    )
 
     args = parser.parse_args()
     pid = [args.p, args.i, args.d]
@@ -2050,6 +2056,7 @@ if __name__ == "__main__":
         save_obs=args.save_obs,
         replay_obs=args.replay_obs,
         cutoff_frequency=args.cutoff_frequency,
+        serial_port=args.serial_port,
     )
     print("Done instantiating RLWalk")
     rl_walk.run()

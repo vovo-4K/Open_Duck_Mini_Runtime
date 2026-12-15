@@ -7,6 +7,68 @@ import time
 
 HOME_DIR = os.path.expanduser("~")
 
+# Servo bus. "usb" is the USB-serial adapter every duck has used so far.
+# "serial0" is the Pi primary UART (GPIO 14 TX / 15 RX).
+USB_SERVO_PORT = "/dev/ttyACM0"
+SERIAL0_SERVO_PORT = "/dev/serial0"
+# STS3215 factory rate, stored in each servo's EEPROM. The host must match it;
+# a host-only change makes the bus go silent. 1_000_000 also divides the PL011
+# 48 MHz clock exactly (48e6 / 16 / 1e6 = 3), so /dev/serial0 uses this same rate.
+# Not a config key on purpose.
+SERVO_BAUD = 1_000_000
+
+_SERVO_PORT_ALIASES = {
+    "usb": USB_SERVO_PORT,
+    "ttyacm0": USB_SERVO_PORT,
+    "/dev/ttyacm0": USB_SERVO_PORT,
+    "serial0": SERIAL0_SERVO_PORT,
+    "/dev/serial0": SERIAL0_SERVO_PORT,
+}
+
+
+def resolve_servo_port(value):
+    """Map a config or CLI choice to a device path.
+
+    None or "" is USB. Known names: usb, serial0, and those two device paths.
+    Any other /dev path is kept, so a ttyUSB0 adapter still works. Anything
+    else raises: a typo must not silently open the USB port.
+    """
+    if value is None:
+        return USB_SERVO_PORT
+    text = str(value).strip()
+    if text == "":
+        return USB_SERVO_PORT
+    mapped = _SERVO_PORT_ALIASES.get(text.lower())
+    if mapped is not None:
+        return mapped
+    if (
+        text.startswith("/dev/")
+        and ".." not in text
+        and "\x00" not in text
+        and " " not in text
+    ):
+        return text
+    raise ValueError(
+        f"unknown servo port {value!r}; use 'usb' ({USB_SERVO_PORT}) "
+        f"or 'serial0' ({SERIAL0_SERVO_PORT})"
+    )
+
+
+def configured_servo_port(explicit=None, config_json_path=None):
+    """Device path for a script that opens the bus itself.
+
+    An explicit port (CLI) wins. Otherwise ~/duck_config.json servo_port, else USB.
+    """
+    if explicit is not None and str(explicit).strip() != "":
+        return resolve_servo_port(explicit)
+    path = (
+        config_json_path
+        if config_json_path is not None
+        else f"{HOME_DIR}/duck_config.json"
+    )
+    return DuckConfig(config_json_path=path, ignore_default=True).servo_device
+
+
 # Every save in the process goes through this lock: the walk saves from its control
 # thread and from background threads, and two read-modify-write cycles at once would
 # lose one of the edits or leave a half-written file.
@@ -96,6 +158,11 @@ class DuckConfig:
 
         self.start_paused = self.json_config.get("start_paused", False)
         self.imu_upside_down = self.json_config.get("imu_upside_down", False)
+        # Device node the bus is opened on. Missing key is the USB adapter, so an
+        # existing duck_config is unchanged. Short names "usb" and "serial0" are
+        # accepted and become the path here; the file itself stores the path.
+        self.servo_port = resolve_servo_port(self.json_config.get("servo_port", None))
+        self.servo_device = self.servo_port
         # Residual IMU mounting-tilt trim (radians), applied to accel+gyro on top of
         # the axis_remap. Default 0 = no change. Measure it with imu_health_check.py.
         self.imu_trim = self.json_config.get("imu_trim", {"pitch": 0.0, "roll": 0.0})

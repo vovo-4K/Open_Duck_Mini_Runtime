@@ -298,6 +298,45 @@ def step_config(ctx):
     return True, "created from template"
 
 
+def step_servo_port(ctx):
+    print(bold("  Servo serial port"))
+    print("    usb       USB adapter   /dev/ttyACM0")
+    print("    serial0   Pi UART       /dev/serial0   (GPIO 14 TX, 15 RX)")
+    print(dim("  Baud stays 1000000. The STS3215s store that rate, and it divides"))
+    print(dim("  the PL011 clock exactly, so serial0 uses the same rate as USB."))
+    print(dim("  For serial0: turn the serial login shell off, and make sure"))
+    print(dim("  /dev/serial0 points at ttyAMA0. The mini-UART cannot hold 1 Mbps.\n"))
+    cfg = load_config()
+    sys.path.insert(0, os.path.join(REPO_ROOT, "mini_bdx_runtime", "mini_bdx_runtime"))
+    from duck_config import (  # noqa: E402
+        SERIAL0_SERVO_PORT,
+        USB_SERVO_PORT,
+        resolve_servo_port,
+    )
+    raw = cfg.get("servo_port", USB_SERVO_PORT)
+    try:
+        device = resolve_servo_port(raw)
+    except ValueError:
+        device = USB_SERVO_PORT
+    if device == USB_SERVO_PORT:
+        cur = "usb"
+    elif device == SERIAL0_SERVO_PORT:
+        cur = "serial0"
+    else:
+        print(f"  Current port is a custom path: {device}")
+        if ask_yes("  Keep this path?", default=True):
+            return True, device
+        cur = "usb"
+    choice = ask(f"  Port [{cur}]: ", choices=("usb", "serial0"), default=cur)
+    saved = USB_SERVO_PORT if choice == "usb" else SERIAL0_SERVO_PORT
+    if cfg.get("servo_port") != saved:
+        save_config_field({"servo_port": saved})
+        print(green(f"  servo_port = {saved} saved."))
+    else:
+        print(green(f"  servo_port = {saved}"))
+    return True, saved
+
+
 def step_motor_ids(ctx):
     print(bold("  Provision motor IDs"))
     print("  A CLONED duck usually has its IDs already → skip this.")
@@ -427,6 +466,8 @@ def step_verify(ctx):
     print(f"    {status(bool(trim))} imu_trim: {trim or '(not set)'}")
     print(f"    {status('action_scale' in cfg)} action_scale: {cfg.get('action_scale', '(default)')}")
     print(f"    {status(True)} imu_upside_down: {cfg.get('imu_upside_down', False)}")
+    print(f"    {status(True)} servo_port: {cfg.get('servo_port', '/dev/ttyACM0')} "
+          f"(baud 1000000)")
     feats = cfg.get("expression_features", {})
     print(f"    · Features: {', '.join(k for k, v in feats.items() if v) or '(none)'}")
     if nonzero == 0:
@@ -437,6 +478,7 @@ def step_verify(ctx):
 STEPS = [
     {"key": "deps",      "title": "Check dependencies & installation",    "run": step_deps},
     {"key": "config",    "title": "Create duck_config.json",              "run": step_config},
+    {"key": "servo_port", "title": "Choose the servo serial port",        "run": step_servo_port},
     {"key": "motor_ids", "title": "Provision motor IDs (new servos)",     "run": step_motor_ids},
     {"key": "motor_pid", "title": "Motors: PID baseline & zero position", "run": step_motor_pid},
     {"key": "offsets",   "title": "Measure joint zero offsets",           "run": step_offsets},
