@@ -75,6 +75,52 @@ def capture_report_accuracy(chip, store, gyro_id, accel_id):
     chip._process_report = _process_report
 
 
+# SH-2 starts every channel-3 batch with a 5-byte time record. The manual's
+# ids are 0xFB (base timestamp) and 0xFA (rebase). The duck sends 0x7B in
+# that first byte: 0xFB with bit 7 clear. The sensor report follows in the
+# same cargo, so the prefix has to be stepped over, not waited out.
+_BATCH_TIME_RECORD = {0x7B: 5, 0xFB: 5, 0xFA: 5}
+
+
+def sensor_reports(data, report_length):
+    """Yield (report id, body) for the sensor reports in one channel-3 cargo.
+
+    A time prefix is skipped. An id whose length is unknown ends the walk:
+    the rest of the cargo cannot be aligned, and raising would kill startup
+    the way the Adafruit splitter does on KeyError.
+    """
+    index = 0
+    size = len(data)
+    while index < size:
+        report_id = data[index]
+        length = _BATCH_TIME_RECORD.get(report_id)
+        if length is None:
+            try:
+                length = report_length(report_id)
+            except KeyError:
+                return
+        end = index + length
+        if end > size:
+            return
+        if report_id not in _BATCH_TIME_RECORD:
+            yield report_id, data[index:end]
+        index = end
+
+
+def ignore_unknown_reports(chip):
+    """Replace the driver's packet handler so a 0x7B time prefix is skipped
+    and the sensor report in the same cargo is parsed."""
+    import adafruit_bno08x
+
+    def _handle_packet(packet):
+        for report_id, body in sensor_reports(
+            packet.data, adafruit_bno08x._report_length
+        ):
+            chip._process_report(report_id, body)
+
+    chip._handle_packet = _handle_packet
+
+
 def choose_bno08x_addresses(found):
     """I2C addresses to try. `found` is the set from a bus scan, or None when
     the scan itself failed (then both candidate addresses are tried)."""
@@ -319,6 +365,7 @@ class Bno085Device(ImuDevice):
 
         i2c = busio.I2C(board.SCL, board.SDA)
         self.chip, self.address = self._open(i2c, BNO08X_I2C)
+        ignore_unknown_reports(self.chip)
         capture_report_accuracy(
             self.chip, self._accuracy, self._gyro_id, self._accel_id
         )

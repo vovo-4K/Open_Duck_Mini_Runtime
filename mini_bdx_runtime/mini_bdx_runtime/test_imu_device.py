@@ -44,6 +44,24 @@ def test_report_accuracy_is_the_low_two_bits():
     assert d.report_accuracy(None) is None
 
 
+def test_time_prefix_is_skipped_and_the_sensor_report_kept():
+    # Health check died on KeyError: 123. The cargo from the duck is 15 bytes:
+    # 0x7B plus four time bytes, then a 10-byte accelerometer report (0x01).
+    cargo = bytes.fromhex("7B05000000010B0200CE00800928FF")
+    lengths = {0x01: 10, 0x02: 10}
+    found = list(d.sensor_reports(cargo, lengths.__getitem__))
+    assert [report_id for report_id, _body in found] == [0x01]
+    assert found[0][1][0] == 0x01
+
+    gyro = bytes.fromhex("7B00000000") + bytes([0x02]) + bytes(9)
+    found = list(d.sensor_reports(gyro, lengths.__getitem__))
+    assert [report_id for report_id, _body in found] == [0x02]
+
+    # An id with no length stops the walk instead of raising.
+    found = list(d.sensor_reports(bytes([0x55, 0x01]), lengths.__getitem__))
+    assert found == []
+
+
 def test_accuracy_hook_keeps_gyro_and_accel_only():
     seen = []
 
