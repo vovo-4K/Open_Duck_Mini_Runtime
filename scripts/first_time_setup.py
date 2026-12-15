@@ -236,6 +236,7 @@ DEPS = [
     ("pwmio",           "pwmio (antennas)",            True,  "adafruit-blinka"),
     ("busio",           "busio (I2C)",                 True,  "adafruit-blinka"),
     ("adafruit_bno055", "BNO055 IMU driver",           True,  "adafruit-circuitpython-bno055==5.4.13"),
+    ("adafruit_bno08x", "BNO085 IMU driver",           True,  "adafruit-circuitpython-bno08x==1.3.4"),
     ("pypot",           "pypot (motor provisioning)",  True,  "pypot @ git+…support-feetech-sts3215"),
     ("mini_bdx_runtime","mini_bdx_runtime (this package)", True, "pip install -e ."),
     ("cv2",             "OpenCV (face tracking)",      False, "python3-opencv / opencv-python"),
@@ -369,14 +370,30 @@ def step_offsets(ctx):
 def step_imu_cal(ctx):
     print(bold("  IMU mounting & calibration"))
     cfg = load_config()
+    cur_type = str(cfg.get("imu_type", "bno055") or "bno055").strip().lower()
+    if cur_type not in ("bno055", "bno085"):
+        cur_type = "bno055"
+    print("  Which IMU is on the I2C bus?")
+    print("    bno055   Bosch BNO055 (original board)")
+    print("    bno085   CEVA BNO085 / BNO08x")
+    kind = ask(f"  IMU type [{cur_type}]: ", choices=("bno055", "bno085"),
+               default=cur_type)
+    if kind != cfg.get("imu_type"):
+        save_config_field({"imu_type": kind})
+        print(green(f"  imu_type = {kind} saved."))
     cur = bool(cfg.get("imu_upside_down", False))
-    up = ask_yes("  Is the BNO055 IMU mounted UPSIDE DOWN (as in the current CAD)?",
+    up = ask_yes("  Is the IMU mounted UPSIDE DOWN (as in the current CAD)?",
                  default=cur)
     if up != cur:
         save_config_field({"imu_upside_down": up})
         print(green(f"  imu_upside_down = {up} saved."))
-    print("\n  Now the calibration (hold the gyro still, ~6 accel orientations).")
-    print("  Runs through automatically and saves to ~/.\n")
+    if kind == "bno085":
+        print("\n  The BNO085 calibrates gyro and accel on the chip.")
+        print("  Hold still for the gyro, then a few stable poses for the accel.")
+        print("  The profile is saved on the chip, not in imu_calib_data.pkl.\n")
+    else:
+        print("\n  Now the calibration (hold the gyro still, ~6 accel orientations).")
+        print("  Runs through automatically and saves to ~/.\n")
     return run_child([sys.executable, "calibrate_imu.py"])
 
 
@@ -468,6 +485,7 @@ def step_verify(ctx):
     print(f"    {status(True)} imu_upside_down: {cfg.get('imu_upside_down', False)}")
     print(f"    {status(True)} servo_port: {cfg.get('servo_port', '/dev/ttyACM0')} "
           f"(baud 1000000)")
+    print(f"    {status(True)} imu_type: {cfg.get('imu_type', 'bno055')}")
     feats = cfg.get("expression_features", {})
     print(f"    · Features: {', '.join(k for k, v in feats.items() if v) or '(none)'}")
     if nonzero == 0:

@@ -34,6 +34,16 @@ def test_stability_levers_default_to_todays_behaviour():
         assert c.velocity_clip is False          # slew clamp off
         assert abs(c.max_motor_velocity_rad_s - 5.24) < 1e-9
         assert c.stability_governor == {}        # -> governor_from_config disabled
+        assert c.imu_type == "bno055"             # missing key keeps the original chip
+    finally:
+        os.remove(path)
+
+
+def test_imu_type_is_read_from_config():
+    c, path = _cfg({"imu_type": "bno085", "joints_offsets": {"left_knee": 0.1}})
+    try:
+        assert c.imu_type == "bno085"
+        assert c.joints_offset == {"left_knee": 0.1}
     finally:
         os.remove(path)
 

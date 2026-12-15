@@ -212,6 +212,7 @@ class RLWalk:
             upside_down=self.duck_config.imu_upside_down,
             pitch_trim=float(self.duck_config.imu_trim.get("pitch", 0.0)),
             roll_trim=float(self.duck_config.imu_trim.get("roll", 0.0)),
+            imu_type=self.duck_config.imu_type,
         )
 
         self.feet_contacts = FeetContacts()
