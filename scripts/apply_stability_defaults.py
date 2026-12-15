@@ -6,7 +6,7 @@ hardware-general (same servos, same policy), so they're safe STARTING POINTS on
 another Open Duck Mini — but the balance point depends on that robot's own IMU
 trim + joint offsets, so calibrate first and expect to re-tune (esp. action_scale).
 
-What it does NOT touch: joints_offsets, imu_trim, imu_upside_down, expression_features
+What it does NOT touch: joints_offsets, imu_trim, imu_upside_down, imu_type, expression_features
 — all per-robot. Written backup-first (a timestamped .bak), other keys preserved.
 
 Run on the robot:  python scripts/apply_stability_defaults.py
@@ -27,7 +27,7 @@ WALK_TUNING = WALK_TUNING_DEFAULTS
 
 # Per-robot calibration that MUST NOT be overwritten by this seeding.
 CALIBRATION_KEYS = ("joints_offsets", "imu_trim", "imu_upside_down",
-                    "expression_features")
+                    "imu_type", "expression_features")
 
 
 def main():
@@ -58,7 +58,7 @@ def main():
         print(f"\n✗ ERROR: calibration keys changed unexpectedly: {changed}")
         return 1
     print("\n✓ calibration untouched (joints_offsets / imu_trim / imu_upside_down / "
-          "expression_features preserved).")
+          "imu_type / expression_features preserved).")
     print("Now walk-test and re-tune per robot (start with action_scale, watch the "
           "GOV readout for the governor).")
     return 0

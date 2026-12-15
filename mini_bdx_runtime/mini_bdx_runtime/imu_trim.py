@@ -2,7 +2,7 @@
 Pure IMU mounting-trim math (numpy only, no hardware) so it unit-tests off-robot.
 
 The BNO055 axis_remap already handles the COARSE orientation (incl. the upside-down
-mount via the sign flags in raw_imu.py). What it can NOT fix is the small residual
+mount via the sign flags in imu_device.py). What it can NOT fix is the small residual
 tilt from the board not being perfectly square to the torso: that leaves a constant
 gravity component on the horizontal axes, which the walk policy reads as a permanent
 lean -> a slow directional topple.

@@ -163,6 +163,9 @@ class DuckConfig:
         # accepted and become the path here; the file itself stores the path.
         self.servo_port = resolve_servo_port(self.json_config.get("servo_port", None))
         self.servo_device = self.servo_port
+        # "bno055" is the original board. "bno085" is the BNO08x. Missing key
+        # stays bno055 so an existing duck_config keeps opening the same chip.
+        self.imu_type = self.json_config.get("imu_type", "bno055") or "bno055"
         # Residual IMU mounting-tilt trim (radians), applied to accel+gyro on top of
         # the axis_remap. Default 0 = no change. Measure it with imu_health_check.py.
         self.imu_trim = self.json_config.get("imu_trim", {"pitch": 0.0, "roll": 0.0})
