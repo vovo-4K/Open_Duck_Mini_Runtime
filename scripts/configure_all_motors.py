@@ -1,8 +1,6 @@
 from pypot.feetech import FeetechSTS3215IO
 import time
 
-from mini_bdx_runtime.duck_config import SERVO_BAUD, configured_servo_port
-
 joints = {
     "left_hip_yaw": 20,
     "left_hip_roll": 21,
@@ -23,9 +21,7 @@ joints = {
 joints_inv = {v: k for k, v in joints.items()}
 
 ids = list(joints.values())
-port = configured_servo_port()
-print(f"Servo bus {port} @ {SERVO_BAUD}")
-io = FeetechSTS3215IO(port, baudrate=SERVO_BAUD)
+io = FeetechSTS3215IO("/dev/ttyACM0")
 for current_id in ids:
     print("Configuring", joints_inv[current_id])
     io.set_lock({current_id: 0})

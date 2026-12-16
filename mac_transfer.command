@@ -77,12 +77,6 @@ FILES=(
   "scripts/first_time_setup.py|scripts"
   "scripts/analyze_falls.py|scripts"
   "scripts/voltage_sag_test.py|scripts"
-  "scripts/configure_all_motors.py|scripts"
-  "scripts/configure_motor.py|scripts"
-  "scripts/check_voltage.py|scripts"
-  "scripts/record_data.py|scripts"
-  "scripts/new_record_data.py|scripts"
-  "example_config.json|."
   # --- runtime library (mini_bdx_runtime package) ---
   "mini_bdx_runtime/mini_bdx_runtime/xbox_controller.py|mini_bdx_runtime/mini_bdx_runtime"
   "mini_bdx_runtime/mini_bdx_runtime/buttons.py|mini_bdx_runtime/mini_bdx_runtime"

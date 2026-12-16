@@ -1,5 +1,4 @@
 from pypot.feetech import FeetechSTS3215IO
-from mini_bdx_runtime.duck_config import SERVO_BAUD, configured_servo_port
 import pickle
 import numpy as np
 import time
@@ -13,7 +12,7 @@ parser.add_argument(
     default=False,
 )
 args = parser.parse_args()
-io = FeetechSTS3215IO(configured_servo_port(), baudrate=SERVO_BAUD)
+io = FeetechSTS3215IO("/dev/ttyACM0")
 
 
 def convert_load(raw_load):

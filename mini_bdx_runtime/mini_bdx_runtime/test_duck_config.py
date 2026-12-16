@@ -9,13 +9,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from duck_config import (  # noqa: E402
-    SERVO_BAUD,
-    DuckConfig,
-    configured_servo_port,
-    resolve_servo_port,
-    save_config_fields,
-)
+from duck_config import DuckConfig, save_config_fields  # noqa: E402
 
 
 def _cfg(d):
@@ -61,59 +55,6 @@ def test_stability_levers_parse_explicit_values():
         assert abs(c.max_motor_velocity_rad_s - 3.0) < 1e-9
         assert c.stability_governor["enabled"] is True
         assert abs(c.stability_governor["floor"] - 0.3) < 1e-9
-    finally:
-        os.remove(path)
-
-
-def test_servo_port_defaults_to_usb_and_keeps_the_servo_baud():
-    c, path = _cfg({})
-    try:
-        assert c.servo_port == "/dev/ttyACM0"
-        assert c.servo_device == "/dev/ttyACM0"
-        assert SERVO_BAUD == 1_000_000
-    finally:
-        os.remove(path)
-
-
-def test_servo_port_serial0_does_not_touch_joint_offsets():
-    offs = {"left_knee": 0.2, "right_ankle": -0.04}
-    c, path = _cfg({"servo_port": "/dev/serial0", "joints_offsets": offs})
-    try:
-        assert c.servo_port == "/dev/serial0"
-        assert c.servo_device == "/dev/serial0"
-        assert c.joints_offset == offs
-        alias, alias_path = _cfg({"servo_port": "serial0"})
-        try:
-            assert alias.servo_port == "/dev/serial0"
-        finally:
-            os.remove(alias_path)
-    finally:
-        os.remove(path)
-
-
-def test_resolve_servo_port_names_paths_and_rejects_typos():
-    assert resolve_servo_port(None) == "/dev/ttyACM0"
-    assert resolve_servo_port("") == "/dev/ttyACM0"
-    assert resolve_servo_port("USB") == "/dev/ttyACM0"
-    assert resolve_servo_port("/dev/ttyACM0") == "/dev/ttyACM0"
-    assert resolve_servo_port("serial0") == "/dev/serial0"
-    assert resolve_servo_port("/dev/serial0") == "/dev/serial0"
-    assert resolve_servo_port("/dev/ttyUSB0") == "/dev/ttyUSB0"
-    for bad in ("banana", "/tmp/not-a-device", "../dev/serial0", "/dev/foo bar"):
-        try:
-            resolve_servo_port(bad)
-        except ValueError:
-            continue
-        raise AssertionError(f"expected ValueError for {bad!r}")
-
-
-def test_configured_servo_port_cli_overrides_the_file():
-    c, path = _cfg({"servo_port": "/dev/serial0", "joints_offsets": {"left_knee": 0.1}})
-    try:
-        assert configured_servo_port(config_json_path=path) == "/dev/serial0"
-        assert configured_servo_port("usb", config_json_path=path) == "/dev/ttyACM0"
-        reloaded = DuckConfig(config_json_path=path, ignore_default=True)
-        assert reloaded.joints_offset == {"left_knee": 0.1}
     finally:
         os.remove(path)
 

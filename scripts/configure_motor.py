@@ -2,22 +2,17 @@ from pypot.feetech import FeetechSTS3215IO
 import argparse
 import time
 
-from mini_bdx_runtime.duck_config import SERVO_BAUD, configured_servo_port
-
 DEFAULT_ID = 1  # A brand new motor should have id 1
 
 parser = argparse.ArgumentParser()
 parser.add_argument(
     "--port",
-    default=None,
-    help="Servo bus device, or usb / serial0. Default is duck_config "
-    "servo_port (/dev/ttyACM0 if unset). Baud stays 1000000.",
+    help="The port the motor is connected to. Default is /dev/ttyACM0. Use `ls /dev/tty* | grep usb` to find the port.",
+    default="/dev/ttyACM0",
 )
 parser.add_argument("--id", help="The id to set to the motor.", type=str, required=True)
 args = parser.parse_args()
-port = configured_servo_port(args.port)
-print(f"Servo bus {port} @ {SERVO_BAUD}")
-io = FeetechSTS3215IO(port, baudrate=SERVO_BAUD)
+io = FeetechSTS3215IO(args.port)
 
 current_id = DEFAULT_ID
 

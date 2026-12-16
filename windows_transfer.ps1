@@ -45,12 +45,6 @@ $Files = @(
   'scripts/first_time_setup.py',
   'scripts/analyze_falls.py',
   'scripts/voltage_sag_test.py',
-  'scripts/configure_all_motors.py',
-  'scripts/configure_motor.py',
-  'scripts/check_voltage.py',
-  'scripts/record_data.py',
-  'scripts/new_record_data.py',
-  'example_config.json',
   # --- runtime library (mini_bdx_runtime package) ---
   'mini_bdx_runtime/mini_bdx_runtime/xbox_controller.py',
   'mini_bdx_runtime/mini_bdx_runtime/buttons.py',

@@ -3,9 +3,7 @@ import pickle
 import numpy as np
 import time
 
-from mini_bdx_runtime.duck_config import SERVO_BAUD, configured_servo_port
-
-io = FeetechSTS3215IO(configured_servo_port(), baudrate=SERVO_BAUD)
+io = FeetechSTS3215IO("/dev/ttyACM0")
 
 # accelerations = [0, 10, 50, 100, 200, 255]
 accelerations = [0]

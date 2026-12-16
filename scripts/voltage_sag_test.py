@@ -93,12 +93,7 @@ def summarise(rest, lowest):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument(
-        "--port",
-        default=None,
-        help="Servo bus device, or usb / serial0. "
-        "Default is duck_config servo_port (/dev/ttyACM0 if unset).",
-    )
+    ap.add_argument("--port", default="/dev/ttyACM0")
     ap.add_argument("--amplitude", type=float, default=6.0, help="knee bob in degrees (max 10)")
     ap.add_argument("--period", type=float, default=1.2, help="seconds per bob")
     ap.add_argument("--cycles", type=int, default=8)
@@ -108,10 +103,7 @@ def main(argv=None):
     period = max(0.6, args.period)
 
     from pypot.feetech import FeetechSTS3215IO
-    from mini_bdx_runtime.duck_config import SERVO_BAUD, configured_servo_port
-    port = configured_servo_port(args.port)
-    print(f"Servo bus {port} @ {SERVO_BAUD}")
-    io = FeetechSTS3215IO(port, baudrate=SERVO_BAUD, use_sync_read=True)
+    io = FeetechSTS3215IO(args.port, baudrate=1000000, use_sync_read=True)
     ids = list(JOINTS.values())
     names = list(JOINTS.keys())
 
