@@ -188,11 +188,10 @@ def wait_for_gyro_accel(read_status, pause_s=0.5):
 
 
 @contextmanager
-def _save_key():
+def _calibration_keys():
     """Poll a real terminal without blocking I2C or disabling Ctrl+C."""
     if not sys.stdin or not sys.stdin.isatty() or os.name != "posix":
-        yield None
-        return
+        raise SystemExit("BNO085 calibration needs an interactive terminal (use ssh -t).")
 
     import select
     import termios
@@ -201,12 +200,14 @@ def _save_key():
     fd = sys.stdin.fileno()
     original = termios.tcgetattr(fd)
 
-    def pressed():
-        return bool(select.select([fd], [], [], 0)[0]) and os.read(fd, 1).lower() == b"s"
+    def read_key():
+        if select.select([fd], [], [], 0)[0]:
+            return os.read(fd, 1).lower()
+        return None
 
     try:
         tty.setcbreak(fd)
-        yield pressed
+        yield read_key
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, original)
 
@@ -349,7 +350,6 @@ class Bno085Device(ImuDevice):
     poll_interval_s = BNO08X_REPORT_INTERVAL_US / 1_000_000
     POSES = ("upright", "left side down", "right side down",
              "beak down", "beak up", "upside down")
-    POSE_S = 5.0
     STABLE_S = 3.0
 
     def __init__(self, upside_down=True):
@@ -415,22 +415,22 @@ class Bno085Device(ImuDevice):
 
     def wait_for_calibration(self, pause_s):
         print("=== BNO085 calibration (Ctrl+C to abort without saving) ===")
-        print("1/2 Gyroscope — Set the duck down and keep it completely still.")
-        self._wait_for_stage("gyro", 3, pause_s)
-        print("2/2 Accelerometer — Hold each pose still for 2–3 seconds.")
-        print(f"Switch every {self.POSE_S:g}s when prompted. After six poses, the profile saves")
-        print(f"when accel holds level 2 or higher for {self.STABLE_S:g}s. Otherwise the poses repeat.")
-        with _save_key() as pressed:
-            if pressed:
-                print("Press S to save now, even below target. Ctrl+C cancels without saving.")
-            self._wait_for_stage("accel", 2, pause_s, self.POSES, pressed)
+        with _calibration_keys() as read_key:
+            print("1/2 Gyroscope — Set the duck down and keep it completely still.")
+            self._wait_for_stage("gyro", 3, pause_s, read_key)
+            print("2/2 Accelerometer — Hold each pose still for 2–3 seconds.")
+            print("Press Enter when ready to move on. S saves now, even below target.")
+            print(f"Auto-save after six confirmations and {self.STABLE_S:g}s at accel level 2 or higher.")
+            self._wait_for_stage("accel", 2, pause_s, read_key)
 
-    def _wait_for_stage(self, sensor, target, pause_s, poses=(), save_pressed=None):
-        """Keep draining both streams, but time only the current sensor's accuracy."""
+    def _wait_for_stage(self, sensor, target, pause_s, read_key):
+        """Keep polling both streams while the user decides when to move."""
         held_since = last_ready = next_print = None
-        pose_count = 0
-        next_pose = time.monotonic()
-        sequence_done = not poses
+        last_message = None
+        confirmed = 0
+        guiding = sensor == "accel"
+        if guiding:
+            self._prompt_pose(confirmed)
         while True:
             start = time.monotonic()
             status = self.calibration_levels()
@@ -438,14 +438,27 @@ class Bno085Device(ImuDevice):
             if last_ready is not None and now - last_ready > BNO08X_MAX_GAP_S:
                 held_since = None
 
-            if pose_count == len(poses) and now >= next_pose:
-                sequence_done = True
+            # Discard keys during gyro calibration so they can't skip a pose or save.
+            if not guiding:
+                read_key()
             if status is None:
                 message = "Waiting for fresh reports"
             else:
                 gyro, accel, note = status
-                level = gyro if sensor == "gyro" else accel
+                level = accel if guiding else gyro
                 message = note if level is None else f"{sensor}={level} (target {target})"
+                if guiding and level is not None:
+                    key = read_key()
+                    if key == b"s":
+                        print(f"  Manual save requested at accel={level} (target {target}).")
+                        return
+                    if key in (b"\r", b"\n"):
+                        confirmed = 0 if confirmed == len(self.POSES) else confirmed + 1
+                        if confirmed < len(self.POSES):
+                            self._prompt_pose(confirmed)
+                        else:
+                            print("  All poses confirmed. Waiting for target. [Enter] Repeat  [S] Save now")
+                        last_message = next_print = None
                 if level is None or level < target:
                     held_since = None
                 else:
@@ -454,26 +467,21 @@ class Bno085Device(ImuDevice):
                         held_since = now
                     held = now - held_since
                     message += f"  stable {min(held, self.STABLE_S):.1f}/{self.STABLE_S:.0f}s"
-                    if sequence_done and held >= self.STABLE_S:
+                    if held >= self.STABLE_S and (not guiding or confirmed == len(self.POSES)):
                         print(f"  {sensor} reached target.")
                         return
-                if level is not None and save_pressed and save_pressed():
-                    print(f"  Manual save requested at accel={level} (target {target}).")
-                    return
 
-            if poses and now >= next_pose:
-                index = pose_count % len(poses)
-                shortcut = "  [S] Save now  [Ctrl+C] Cancel" if save_pressed else ""
-                print(f"  Pose {index + 1}/{len(poses)}: {poses[index]}. Hold still.{shortcut}")
-                pose_count += 1
-                next_pose = now + self.POSE_S
-                next_print = now
             if next_print is None or now >= next_print:
-                if poses:
-                    message += f"  |  next prompt in {next_pose - now:.1f}s"
-                print(f"    {message}")
+                if message != last_message:
+                    print(f"    {message}")
+                    last_message = message
                 next_print = now + pause_s
             time.sleep(max(0, self.poll_interval_s - (time.monotonic() - start)))
+
+    def _prompt_pose(self, index):
+        action = "Confirm last pose" if index == len(self.POSES) - 1 else "Next pose"
+        print(f"  Pose {index + 1}/{len(self.POSES)}: {self.POSES[index]}. Hold still.")
+        print(f"  [Enter] {action}  [S] Save now  [Ctrl+C] Cancel")
 
     def begin_calibration(self):
         # Arms accel, gyro and mag calibration inside the sensor hub. The wait
