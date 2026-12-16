@@ -143,9 +143,9 @@ A duck running the v2.5 image is updated from a computer on the duck's Wi-Fi. Yo
 calibration (`~/duck_config.json`) is not touched.
 
 1. **Copy the files:** run `mac_transfer.command` (macOS / Linux) or
-   `windows_transfer.ps1` (Windows) from this repository. It copies every runtime file,
-   the voice clips and the ops kits, keeps a `.orig` of each file it replaces, and
-   checks every copy.
+   `windows_transfer.ps1` (Windows) from this repository. It hashes each runtime file
+   first and copies only what differs (voice clips and ops kits included), keeps a
+   `.orig` of each file it replaces, and checks every copy again.
 2. **Update the gamepad watchdog** (once, on the duck), so the Gamepad tab and the
    watchdog work together:
    ```bash

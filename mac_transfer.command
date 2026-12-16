@@ -1,10 +1,13 @@
 #!/bin/bash
 #
-# Push ALL runtime code to a duck: walk + head-puppet + Web UI + every runtime
-# module, plus the ops kits (captive-portal, Xbox auto-reconnect). Existing files
-# are backed up once on the duck as <file>.orig before being overwritten (re-running
-# keeps that first backup), so you always have a way back ON the duck too; brand-new
-# files are just created (revert = delete). List + revert hint are built from FILES.
+# Push runtime code to a duck: walk + head-puppet + Web UI + every runtime
+# module, plus the ops kits (captive-portal, Xbox auto-reconnect). Each file's MD5
+# is read on the duck first; a file that already matches is left alone. A missing
+# or different file is copied, then its MD5 is checked again (one retry) so a
+# transfer cut short by the duck's Wi-Fi is not kept. Existing files are backed up
+# once on the duck as <file>.orig before being overwritten (re-running keeps that
+# first backup); brand-new files are just created (revert = delete). List + revert
+# hint are built from FILES.
 #
 # This is also the SECOND-DUCK deploy: it copies all code identically; the per-robot
 # CALIBRATION + system setup that it can't ship is printed as an ordered checklist at
@@ -21,7 +24,13 @@
 set -euo pipefail
 
 # Keep the Terminal window open so you can read the output / any errors.
-trap 'echo; read -r -p "Press Return to close. "' EXIT
+HASH_LIST=""
+cleanup() {
+  if [ -n "${HASH_LIST}" ]; then rm -f "${HASH_LIST}"; fi
+  echo
+  read -r -p "Press Return to close. "
+}
+trap cleanup EXIT
 
 # This script lives in the repo root; resolve it regardless of where it's run.
 LOCAL_ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -187,79 +196,157 @@ else
 fi
 echo
 
-# 3) per file: confirm it exists on the duck, back it up once, then overwrite
-NEW_FILES=()
-MODIFIED_FILES=()
+# 3) hash first, copy only a miss, then hash the copy again.
+#    One SSH lists every remote MD5 (or MISSING). Unchanged files are not touched.
+#    The duck's Wi-Fi drops now and then, so each copy is hashed again and retried
+#    once before the script stops.
+echo "Hashing local files ..."
+REL_PATHS=()
+REMOTE_PATHS=()
+REVERT_PATHS=()
+LOCAL_MD5S=()
 for entry in "${FILES[@]}"; do
   rel="${entry%%|*}"
   remdir="${entry##*|}"
   base="$(basename "${rel}")"
-  remote="${REMOTE_ROOT}/${remdir}/${base}"
+  REL_PATHS+=("${rel}")
+  REMOTE_PATHS+=("${REMOTE_ROOT}/${remdir}/${base}")
+  REVERT_PATHS+=("${remdir}/${base}")
+  LOCAL_MD5S+=("$(local_md5 "${LOCAL_ROOT}/${rel}")")
+done
 
-  echo "• ${base}"
-  echo "    -> ${remote}"
+echo "Checking hashes on the duck ..."
+HASH_LIST="$(mktemp "${TMPDIR:-/tmp}/duckhash.XXXXXX")"
+if ! printf '%s\n' "${REMOTE_PATHS[@]}" | ssh_cmd 'while IFS= read -r p; do
+  [ -z "$p" ] && continue
+  if [ -f "$p" ]; then md5sum "$p"; else printf "MISSING %s\n" "$p"; fi
+done' > "${HASH_LIST}"; then
+  echo "ERROR: could not read hashes on the duck."
+  echo "       The link may have dropped. Move closer to the duck and run this again."
+  exit 1
+fi
 
-  if ssh_cmd "test -f '${remote}'"; then
-    # existing file: back up the robot's ORIGINAL once (cp -n keeps the first .orig)
-    ssh_cmd "cp -n '${remote}' '${remote}.orig'" \
-      && echo "    backed up robot original -> ${base}.orig (or kept existing)"
-    MODIFIED_FILES+=("${remdir}/${base}")
+remote_n="$(grep -c -v '^$' "${HASH_LIST}" || true)"
+if [ "${remote_n}" -ne "${#REMOTE_PATHS[@]}" ]; then
+  echo "ERROR: expected ${#REMOTE_PATHS[@]} hash lines from the duck, got ${remote_n}."
+  echo "       The link may have dropped. Move closer to the duck and run this again."
+  exit 1
+fi
+
+SEND_INDEX=()
+KIND=()
+SAME_COUNT=0
+idx=0
+while IFS= read -r line || [ -n "${line}" ]; do
+  [ -z "${line}" ] && continue
+  want="${LOCAL_MD5S[$idx]}"
+  if [ "${line#MISSING }" != "${line}" ]; then
+    SEND_INDEX+=("${idx}")
+    KIND[$idx]="new"
   else
-    # new file: ensure the remote dir exists; nothing to back up (revert = delete)
-    ssh_cmd "mkdir -p '${REMOTE_ROOT}/${remdir}'"
-    echo "    new file on the duck (no backup; revert = delete)"
-    NEW_FILES+=("${remdir}/${base}")
+    got="${line%% *}"
+    if [ "${got}" = "${want}" ]; then
+      SAME_COUNT=$((SAME_COUNT + 1))
+    else
+      SEND_INDEX+=("${idx}")
+      KIND[$idx]="mod"
+    fi
   fi
+  idx=$((idx + 1))
+done < "${HASH_LIST}"
 
-  # Copy, then compare checksums: the duck's Wi-Fi drops now and then, and a file
-  # that arrived cut short would stop the walk from starting. One retry, then stop.
-  want="$(local_md5 "${LOCAL_ROOT}/${rel}")"
-  ok=0
-  for attempt in 1 2; do
-    scp -q "${SSH_OPTS[@]}" "${LOCAL_ROOT}/${rel}" "${REMOTE_USER}@${REMOTE_HOST}:${remote}" || true
-    got="$(ssh_cmd "md5sum '${remote}' 2>/dev/null | cut -d' ' -f1" || true)"
-    if [ "${got}" = "${want}" ]; then ok=1; break; fi
-    echo "    checksum differs after copy (attempt ${attempt}); copying again ..."
-  done
-  if [ "${ok}" -ne 1 ]; then
-    echo "ERROR: ${base} did not arrive intact on the duck (checksum mismatch)."
-    echo "       Nothing after it was copied. Move closer to the duck and run this again."
+NEW_FILES=()
+MODIFIED_FILES=()
+send_n="${#SEND_INDEX[@]}"
+echo "  ${SAME_COUNT} already match, ${send_n} to copy."
+echo
+
+if [ "${send_n}" -gt 0 ]; then
+  # Back up (once) or create the directory before any byte is overwritten.
+  if ! {
+    for idx in "${SEND_INDEX[@]}"; do
+      printf '%s\n' "${REMOTE_PATHS[$idx]}"
+    done
+  } | ssh_cmd 'while IFS= read -r p; do
+    [ -z "$p" ] && continue
+    if [ -f "$p" ]; then
+      if [ ! -f "$p.orig" ]; then cp "$p" "$p.orig"; fi
+    else
+      mkdir -p "$(dirname "$p")"
+    fi
+  done'; then
+    echo "ERROR: could not prepare the files on the duck. Move closer and run this again."
     exit 1
   fi
-  echo "    transferred, checksum matches ✓"
-  echo
-done
 
-# 3b) every Python file must at least parse on the duck (never start a broken walk)
+  for idx in "${SEND_INDEX[@]}"; do
+    rel="${REL_PATHS[$idx]}"
+    remote="${REMOTE_PATHS[$idx]}"
+    base="$(basename "${rel}")"
+    want="${LOCAL_MD5S[$idx]}"
+    echo "• ${base}"
+    echo "    -> ${remote}"
+    if [ "${KIND[$idx]}" = "new" ]; then
+      echo "    new file on the duck (no backup; revert = delete)"
+    else
+      echo "    backed up robot original -> ${base}.orig (or kept existing)"
+    fi
+
+    ok=0
+    for attempt in 1 2; do
+      scp -q "${SSH_OPTS[@]}" "${LOCAL_ROOT}/${rel}" "${REMOTE_USER}@${REMOTE_HOST}:${remote}" || true
+      got="$(ssh_cmd "md5sum '${remote}' 2>/dev/null | cut -d' ' -f1" || true)"
+      if [ "${got}" = "${want}" ]; then ok=1; break; fi
+      echo "    checksum differs after copy (attempt ${attempt}); copying again ..."
+    done
+    if [ "${ok}" -ne 1 ]; then
+      echo "ERROR: ${base} did not arrive intact on the duck (checksum mismatch)."
+      echo "       Nothing after it was copied. Move closer to the duck and run this again."
+      exit 1
+    fi
+    if [ "${KIND[$idx]}" = "new" ]; then
+      NEW_FILES+=("${REVERT_PATHS[$idx]}")
+    else
+      MODIFIED_FILES+=("${REVERT_PATHS[$idx]}")
+    fi
+    echo "    transferred, checksum matches ✓"
+    echo
+  done
+fi
+
+# 3b) every Python file must at least parse on the duck (never start a broken walk).
+#     One SSH for the whole list: a round trip per file is most of the deploy time.
 echo "Checking that the Python files parse on the duck ..."
-PY_BAD=0
-for entry in "${FILES[@]}"; do
-  rel="${entry%%|*}"
-  remdir="${entry##*|}"
-  case "${rel}" in
-    *.py)
-      remote="${REMOTE_ROOT}/${remdir}/$(basename "${rel}")"
-      if ! ssh_cmd "python3 -c \"import ast,sys; ast.parse(open(sys.argv[1]).read())\" '${remote}'"; then
-        echo "  ✗ does not parse: ${remote}"
-        PY_BAD=1
-      fi
-      ;;
-  esac
+if ! {
+  for i in "${!REL_PATHS[@]}"; do
+    case "${REL_PATHS[$i]}" in
+      *.py) printf '%s\n' "${REMOTE_PATHS[$i]}" ;;
+    esac
+  done
+} | ssh_cmd 'bad=0
+while IFS= read -r p; do
+  [ -z "$p" ] && continue
+  if ! python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$p"; then
+    echo "  ✗ does not parse: $p"
+    bad=1
+  fi
 done
-if [ "${PY_BAD}" -ne 0 ]; then
+exit "$bad"'; then
   echo "ERROR: at least one file is broken on the duck. Do NOT start the walk; run this again."
   exit 1
 fi
 echo "  all Python files parse ✓"
 # Flush to the SD card: a duck switched off right after a deploy must not lose files.
-ssh_cmd "sync" || true
+if [ "${send_n}" -gt 0 ]; then
+  ssh_cmd "sync" || true
+fi
 echo
 
 # 4) close the shared connection
 ssh "${SSH_OPTS[@]}" -O exit "${REMOTE_USER}@${REMOTE_HOST}" 2>/dev/null || true
 
 echo "================================================="
-echo " Done. ${#MODIFIED_FILES[@]} updated, ${#NEW_FILES[@]} new."
+echo " Done. ${#MODIFIED_FILES[@]} updated, ${#NEW_FILES[@]} new, ${SAME_COUNT} unchanged."
 echo
 cat <<'EOF'
  New / second-duck bring-up — per-robot (the code above is now identical to the ref;

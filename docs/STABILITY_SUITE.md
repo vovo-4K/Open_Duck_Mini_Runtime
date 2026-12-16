@@ -34,8 +34,9 @@ the stick ramp start **off**.
 ## Deploy
 
 1. Mac joined to the duck's Wi-Fi, then run `mac_transfer.command` (Windows:
-   `windows_transfer.ps1`). Both now compare checksums and check that every Python file
-   parses on the duck, and stop if anything arrived broken.
+   `windows_transfer.ps1`). Both hash each file first and copy only what differs, then
+   hash the copy again. They also check that every Python file parses on the duck, and
+   stop if anything arrived broken.
 2. Restart the walk. The log line `[policy] running: Stock walk (2 walk / 2 get-up slots
    found)` confirms the policies arrived.
 
