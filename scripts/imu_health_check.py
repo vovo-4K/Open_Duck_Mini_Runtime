@@ -33,7 +33,7 @@ def main():
     # Measure RAW (trim=0) so we see the true mounting tilt to suggest.
     imu = Imu(int(RATE), upside_down=cfg.imu_upside_down, pitch_trim=0.0, roll_trim=0.0,
               imu_type=cfg.imu_type)
-    time.sleep(0.6)  # warmup / let the queue fill
+    time.sleep(0.6)  # let the sensor settle while the worker keeps reading
 
     print(f"\nHold the duck STILL and level... sampling {SECONDS:.0f}s")
     accels, gyros = [], []

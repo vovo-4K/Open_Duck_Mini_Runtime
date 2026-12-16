@@ -1127,10 +1127,15 @@ class RLWalk:
         reports a healthy link."""
         diag = getattr(getattr(self, "imu", None), "diag", None)
         info = diag.public() if diag is not None else {}
+        age_ms = self.imu.sample_age_ms() if hasattr(self.imu, "sample_age_ms") else None
+        device = getattr(self.imu, "device", None)
         return {
             "imu_comm_errors": int(info.get("comm_errors", 0)),
             "imu_last_error": info.get("last_error", ""),
             "imu_link_ok": not info.get("failing", False),
+            "imu_sample_age_ms": age_ms,
+            "imu_empty_reads": getattr(self.imu, "empty_reads", 0),
+            "imu_invalid_batches": getattr(device, "invalid_batches", 0),
         }
 
     def _suite_telemetry(self, now):
