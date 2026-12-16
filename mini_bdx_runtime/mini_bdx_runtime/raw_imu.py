@@ -1,6 +1,5 @@
 import numpy as np
 
-from queue import Queue
 from threading import Thread
 import time
 
@@ -131,11 +130,14 @@ class Imu:
 
         # self.tare_x()
 
-        self.last_imu_data = {
+        # Publish one complete snapshot by reference. A paused or slow walk
+        # must never stop the worker from servicing the sensor.
+        self._latest = (None, {
             "gyro": [0, 0, 0],
             "accelero": [0, 0, 0],
-        }
-        self.imu_queue = Queue(maxsize=1)
+        })
+        self._period = getattr(self.device, "poll_interval_s", None) or 1 / sampling_freq
+        self.empty_reads = 0
         self.glitches = 0            # impossible samples dropped (see imu_sanity)
         self.diag = ImuDiag()
         Thread(target=self.imu_worker, daemon=True).start()
@@ -167,7 +169,7 @@ class Imu:
             time.sleep(0.01)
 
     def _publish_reading(self, gyro, accelero):
-        """Turn one device sample into the queued dict, or None to drop it.
+        """Turn one device sample into a snapshot, or None to drop it.
         Implausible samples increment `glitches` and are dropped."""
         if gyro is None or accelero is None:
             return None
@@ -197,7 +199,7 @@ class Imu:
 
     def imu_worker(self):
         while True:
-            s = time.time()
+            s = time.monotonic()
             try:
                 reading = self.device.read_gyro_accel()
             except Exception as e:
@@ -206,30 +208,32 @@ class Imu:
                 continue
 
             if reading is None:
+                self.empty_reads += 1
                 self.diag.note_empty()
-                time.sleep(0.002)   # never spin while the chip has no sample yet
+                # Do not hammer the I2C bus if a streaming device goes silent.
+                time.sleep(getattr(self.device, "poll_interval_s", None) or 0.002)
                 continue
 
             self.diag.note_sample()
             data = self._publish_reading(reading[0], reading[1])
             if data is None:
                 # A corrupted sample is dropped and read again at once; the loop
-                # keeps the previous sample (20 ms old) until a good one arrives.
-                if time.time() - s < 0.004:
+                # keeps the previous sample until a good one arrives.
+                if time.monotonic() - s < 0.004:
                     time.sleep(0.002)
                 continue
 
-            self.imu_queue.put(data)
-            took = time.time() - s
-            time.sleep(max(0, 1 / self.sampling_freq - took))
+            self._latest = (time.monotonic(), data)
+            time.sleep(max(0, self._period - (time.monotonic() - s)))
 
     def get_data(self):
-        try:
-            self.last_imu_data = self.imu_queue.get(False)  # non blocking
-        except Exception:
-            pass
+        return self._latest[1]
 
-        return self.last_imu_data
+    def sample_age_ms(self):
+        published = self._latest[0]
+        if published is None:
+            return None
+        return round(1000 * (time.monotonic() - published))
 
 
 if __name__ == "__main__":

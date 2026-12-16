@@ -65,11 +65,19 @@ Returns `offsets.html`, the joint-offset and IMU-trim calibration page (also sel
   "blackbox": {"enabled": true, "taking": false, "take_s": 0.0, "saved": 0,
                "last_file": "", "error": "", "pending": 0},
   "loop": {"late_pct": 0.4, "late_total": 3, "worst_ms": 31.0, "read_failures": 0, "ticks": 9000,
-           "imu_repeat_pct": 0.5, "imu_longest_repeat": 1, "imu_glitches": 12},
+           "imu_repeat_pct": 0.5, "imu_longest_repeat": 1, "imu_glitches": 12,
+           "imu_comm_errors": 0, "imu_last_error": "", "imu_link_ok": true,
+           "imu_sample_age_ms": 8, "imu_empty_reads": 15, "imu_invalid_batches": 0},
   "command_slew": {"enabled": false, "lin_accel": 0.3, "ang_accel": 4.0, "stop_factor": 3.0},
   "servo_voltages": {"left_knee": 7.5}   // last reading taken while paused; {} until then
 }
 ```
+
+`imu_sample_age_ms` measures time since the reader published a valid sample, and is
+`null` before the first sample. `imu_empty_reads` counts polls without a complete
+fresh pair, including normal polls between reports. `imu_invalid_batches` counts
+BNO085 timestamped batches containing an unknown or truncated report. Both counters
+start at zero on launch. Neither counter alone establishes sensor FIFO overflow.
 
 Their settings, all over `POST /api/setting` (same "queued, not applied" rule as below):
 

@@ -1371,6 +1371,14 @@ function updateTuneLive(s){
     if(failing){ linkText=(comm?comm+" error"+(comm===1?"":"s")+" · ":"")+(err||"link down"); linkCls="bad"; }
     else if(comm){ linkText="ok · "+comm+" earlier"; linkCls="warn"; }
     else { linkText="ok"; linkCls="good"; }
+    if(lh.imu_sample_age_ms!=null){
+      linkText+=" · "+lh.imu_sample_age_ms+" ms old";
+      if(lh.imu_sample_age_ms>=500){ linkText="stale · "+lh.imu_sample_age_ms+" ms"+(failing?" · "+err:""); linkCls="bad"; }
+    }
+    if(lh.imu_invalid_batches){
+      linkText+=" · "+lh.imu_invalid_batches+" invalid batches";
+      if(linkCls==="good") linkCls="warn";
+    }
     setTxt("lhImuLink", linkText, linkCls);
     const run=lh.imu_longest_repeat||0;
     const bad=lh.imu_glitches||0;

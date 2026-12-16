@@ -75,7 +75,7 @@ def test_accuracy_hook_keeps_gyro_and_accel_only():
     chip._process_report(0x02, bytearray([0x02, 0, 0x03]))
     chip._process_report(0x01, bytearray([0x01, 0, 0x01]))
     chip._process_report(0x03, bytearray([0x03, 0, 0x03]))
-    assert store == {0x02: 3, 0x01: 1}
+    assert {key: level for key, (_, level) in store.items()} == {0x02: 3, 0x01: 1}
     assert seen == [0x02, 0x01, 0x03]
 
 
@@ -110,7 +110,7 @@ def test_bno085_accel_medium_is_ready_and_must_hold():
     assert d.Bno085Device.calibration_targets(None) == (3, 2)
     assert d.Bno085Device.calibration_stable_s(None) == 3.0
     # The reading that hung on the duck: gyro already 3, accel stuck at 2.
-    times = iter([0.0, 0.0, 1.0, 3.0])
+    times = iter([0.0, 0.0, 1.0, 1.0, 3.0, 3.0])
     n = {"i": 0}
 
     def read():

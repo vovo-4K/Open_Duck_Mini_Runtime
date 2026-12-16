@@ -30,6 +30,7 @@ CALIB_PATH = os.path.join(os.path.expanduser("~"), CALIB_FILENAME)
 
 # 100 Hz. The library default is 50 ms (20 Hz), which is slower than the walk.
 BNO08X_REPORT_INTERVAL_US = 10000
+BNO08X_MAX_GAP_S = 0.1  # allow jitter and split reports, never hold across a long gap
 BNO08X_ADDRESSES = (0x4A, 0x4B)
 
 
@@ -61,7 +62,7 @@ def capture_report_accuracy(chip, store, gyro_id, accel_id):
     The Adafruit BNO08x driver folds every report's accuracy into one
     magnetometer field, so `calibration_status` is not the gyro or the accel.
     The byte itself is still on the report. `store` is a dict of report id to
-    the last 0..3 level.
+    the host receive time and the last 0..3 level.
     """
     original = chip._process_report
     watched = (gyro_id, accel_id)
@@ -70,7 +71,7 @@ def capture_report_accuracy(chip, store, gyro_id, accel_id):
         original(report_id, report_bytes)
         level = report_accuracy(report_bytes) if report_id in watched else None
         if level is not None:
-            store[report_id] = level
+            store[report_id] = (time.monotonic(), level)
 
     chip._process_report = _process_report
 
@@ -82,7 +83,7 @@ def capture_report_accuracy(chip, store, gyro_id, accel_id):
 _BATCH_TIME_RECORD = {0x7B: 5, 0xFB: 5, 0xFA: 5}
 
 
-def sensor_reports(data, report_length):
+def sensor_reports(data, report_length, on_invalid=None):
     """Yield (report id, body) for the sensor reports in one channel-3 cargo.
 
     A time prefix is skipped. An id whose length is unknown ends the walk:
@@ -98,23 +99,29 @@ def sensor_reports(data, report_length):
             try:
                 length = report_length(report_id)
             except KeyError:
-                return
+                length = 0
         end = index + length
-        if end > size:
+        if length <= 0 or end > size:
+            if on_invalid is not None:
+                on_invalid()
             return
         if report_id not in _BATCH_TIME_RECORD:
             yield report_id, data[index:end]
         index = end
 
 
-def ignore_unknown_reports(chip):
+def ignore_unknown_reports(chip, on_invalid=None):
     """Replace the driver's packet handler so a 0x7B time prefix is skipped
     and the sensor report in the same cargo is parsed."""
     import adafruit_bno08x
 
     def _handle_packet(packet):
+        # The driver also passes control messages here. Count parse failures
+        # only for sensor batches, which start with a time record.
+        data = packet.data
+        sensor_batch = len(data) and data[0] in _BATCH_TIME_RECORD
         for report_id, body in sensor_reports(
-            packet.data, adafruit_bno08x._report_length
+            data, adafruit_bno08x._report_length, on_invalid if sensor_batch else None
         ):
             chip._process_report(report_id, body)
 
@@ -161,11 +168,11 @@ def mounted_sample(gyro, accel, upside_down):
 
 
 def wait_for_gyro_accel(read_status, pause_s=0.5, gyro_ready=3, accel_ready=3,
-                        stable_s=0.0, clock=None):
+                        stable_s=0.0, clock=None, poll_s=None):
     """Block until gyro and accel stay at their ready levels.
 
-    `read_status()` returns (gyro_level, accel_level, note). `note` is printed
-    unchanged so each chip can show the extra fields it actually has.
+    `read_status()` returns (gyro_level, accel_level, note), or None between
+    reports. Streaming devices poll at `poll_s` and print every `pause_s`.
     Levels are 0..3. The BNO055 is ready at 3. The BNO085 accelerometer
     settles at 2 (medium) and rarely reports 3, so its ready level is lower.
     `stable_s` keeps a one-sample flicker from saving. `clock` is injectable
@@ -181,25 +188,39 @@ def wait_for_gyro_accel(read_status, pause_s=0.5, gyro_ready=3, accel_ready=3,
     print(f"Ctrl+C aborts. Completes once gyro stays at {gyro_ready} "
           f"and accel at {accel_ready}.")
     print("")
-    held_since = None
+    held_since = last_ready = next_print = None
     while True:
-        gyro_c, accel_c, note = read_status()
-        print(
-            f"  status  gyro={gyro_c}  accel={accel_c}  "
-            f"(need gyro {gyro_ready}, accel {accel_ready})   {note}"
-        )
-        ready = int(gyro_c) >= gyro_ready and int(accel_c) >= accel_ready
-        if ready:
-            if held_since is None:
-                held_since = clock()
-                if stable_s > 0:
-                    print(f"  holding {stable_s:.0f}s before save")
-            if clock() - held_since >= stable_s:
-                print("Gyro + accel calibrated.")
-                return
-        else:
+        start = clock()
+        status = read_status()
+        now = clock()
+        if (poll_s is not None and last_ready is not None
+                and now - last_ready > BNO08X_MAX_GAP_S):
             held_since = None
-        time.sleep(pause_s)
+        if next_print is None or now >= next_print:
+            if status is None:
+                print("  Waiting for fresh gyro and accel reports")
+            else:
+                gyro_c, accel_c, note = status
+                print(
+                    f"  status  gyro={gyro_c}  accel={accel_c}  "
+                    f"(need gyro {gyro_ready}, accel {accel_ready})   {note}"
+                )
+            next_print = now + pause_s
+        # A poll between reports cannot start or confirm the hold.
+        if status is not None:
+            gyro_c, accel_c, _ = status
+            if int(gyro_c) < gyro_ready or int(accel_c) < accel_ready:
+                held_since = None
+            else:
+                last_ready = now
+                if held_since is None:
+                    held_since = now
+                    if stable_s > 0:
+                        print(f"  holding {stable_s:.0f}s before save")
+                if now - held_since >= stable_s:
+                    print("Gyro + accel calibrated.")
+                    return
+        time.sleep(pause_s if poll_s is None else max(0, poll_s - (now - start)))
 
 
 def run_calibration(device, pause_s=0.5):
@@ -217,6 +238,7 @@ def run_calibration(device, pause_s=0.5):
     wait_for_gyro_accel(
         device.calibration_levels, pause_s=pause_s,
         gyro_ready=gyro_ready, accel_ready=accel_ready, stable_s=stable_s,
+        poll_s=getattr(device, "poll_interval_s", None),
     )
     device.save_calibration()
     exit()
@@ -352,6 +374,8 @@ class Bno085Device(ImuDevice):
     profile into the chip. Accel high (3) is rarely reported.
     """
 
+    poll_interval_s = BNO08X_REPORT_INTERVAL_US / 1_000_000
+
     def __init__(self, upside_down=True):
         super().__init__(upside_down=upside_down)
         import board
@@ -362,16 +386,22 @@ class Bno085Device(ImuDevice):
         self._gyro_id = adafruit_bno08x.BNO_REPORT_GYROSCOPE
         self._accel_id = adafruit_bno08x.BNO_REPORT_ACCELEROMETER
         self._accuracy = {}
+        self._pending = {}
+        self.invalid_batches = 0
 
         i2c = busio.I2C(board.SCL, board.SDA)
         self.chip, self.address = self._open(i2c, BNO08X_I2C)
-        ignore_unknown_reports(self.chip)
+        ignore_unknown_reports(self.chip, self._invalid_batch)
         capture_report_accuracy(
             self.chip, self._accuracy, self._gyro_id, self._accel_id
         )
         self._enable(self._accel_id)
         self._enable(self._gyro_id)
+        self._accuracy.clear()
         print(f"BNO085 opened at I2C 0x{self.address:02X}")
+
+    def _invalid_batch(self):
+        self.invalid_batches += 1
 
     def _open(self, i2c, cls):
         found = None
@@ -421,28 +451,56 @@ class Bno085Device(ImuDevice):
         # below still ignores mag. Not called on a normal walk start: that
         # would throw away a profile already saved on the chip.
         self.chip.begin_calibration()
+        self._accuracy.clear()
+        self._pending.clear()
 
     def calibration_levels(self):
-        # Reading pulls reports, which is what updates the accuracy bytes.
         try:
-            self.chip.gyro
-            self.chip.acceleration
-        except Exception:
-            pass
-        gyro_c = self._accuracy.get(self._gyro_id, 0)
-        accel_c = self._accuracy.get(self._accel_id, 0)
+            pair = self._read_reports()
+        except (OSError, RuntimeError) as exc:
+            # A failed poll breaks the hold even if the driver cached good levels.
+            return 0, 0, f"[IMU read failed: {exc}]"
+        if pair is None:
+            return None
+        (_, gyro_c), (_, accel_c) = pair
         return gyro_c, accel_c, "[saved on the chip, mag ignored]"
 
     def save_calibration(self):
         self.chip.save_calibration_data()
         print("Saved calibration on the BNO085.")
 
-    def read_gyro_accel(self):
+    def _read_reports(self):
+        """Only pair values backed by new reports, including split I2C batches.
+
+        Each property can return a cached value or service both streams. Consume
+        its accuracy marker immediately so a gyro that arrives during the accel
+        read is picked up by the next gyro getter.
+        """
         try:
-            gyro = self.chip.gyro
-            accel = self.chip.acceleration
-        except RuntimeError:
+            for report_id, name in ((self._gyro_id, "gyro"), (self._accel_id, "acceleration")):
+                value = getattr(self.chip, name)
+                marker = self._accuracy.pop(report_id, None)
+                if marker is not None and value is not None:
+                    received, level = marker
+                    self._pending[report_id] = (received, value, level)
+        except Exception:
+            self._accuracy.clear()
+            self._pending.clear()
+            raise
+        if len(self._pending) < 2:
             return None
+        now = time.monotonic()
+        gyro = self._pending.pop(self._gyro_id)
+        accel = self._pending.pop(self._accel_id)
+        if now - min(gyro[0], accel[0]) > BNO08X_MAX_GAP_S:
+            return None
+        return gyro[1:], accel[1:]
+
+    def read_gyro_accel(self):
+        pair = self._read_reports()
+        if pair is None:
+            return None
+        (gyro, _), (accel, _) = pair
         return mounted_sample(gyro, accel, self.upside_down)
 
 

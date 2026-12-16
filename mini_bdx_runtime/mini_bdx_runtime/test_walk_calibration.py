@@ -14,7 +14,6 @@ import os
 import shutil
 import sys
 import tempfile
-import time as real_time
 import types
 
 import numpy as np
@@ -178,6 +177,8 @@ def run_duck(scenario, action=0.5, config=None):
 
     FakePolicy.action = action
     clock = Clock()
+    # Save the functions, since walk.time is the shared Python time module.
+    real_time, real_sleep = walk.time.time, walk.time.sleep
     walk.time.time, walk.time.sleep = clock.time, clock.sleep
     try:
         duck = walk.RLWalk("fake.onnx", commands=True)
@@ -195,7 +196,7 @@ def run_duck(scenario, action=0.5, config=None):
         duck.xbox_controller.script = scenario(duck, post, state)
         duck.run()
     finally:
-        walk.time.time, walk.time.sleep = real_time.time, real_time.sleep
+        walk.time.time, walk.time.sleep = real_time, real_sleep
     return duck
 
 
@@ -438,6 +439,20 @@ def test_a_new_pause_mid_slew_freezes_the_offset_until_a_writer_returns():
         assert duck.hwi.joints_offsets["left_knee"] == frozen
         assert len(duck.hwi.io.writes) == writes
     run_duck(scenario, action=0.0)
+
+
+def test_imu_health_reports_age_and_read_counters_while_paused():
+    def scenario(duck, post, state):
+        duck.imu.sample_age_ms = lambda: 12
+        duck.imu.empty_reads = 7
+        duck.imu.device = types.SimpleNamespace(invalid_batches=2)
+        yield from ticks(3)
+        loop = state()["loop"]
+        assert state()["paused"]
+        assert loop["imu_sample_age_ms"] == 12
+        assert loop["imu_empty_reads"] == 7
+        assert loop["imu_invalid_batches"] == 2
+    run_duck(scenario, config={"start_paused": True})
 
 
 def test_imu_trim_reports_live_and_saved_separately():
