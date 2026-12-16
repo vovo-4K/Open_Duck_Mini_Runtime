@@ -1,6 +1,9 @@
 """Off-robot BNO085 regression tests. Run with python3 test_bno085.py."""
+import io
+import os
 import sys
 import threading
+from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -153,7 +156,7 @@ class Clock:
 
     def sleep(self, seconds):
         self.now += seconds
-        assert self.now < 10, "calibration never finished"
+        assert self.now < 45, "calibration never finished"
 
 
 def test_stale_gyro_cannot_be_paired_with_new_acceleration():
@@ -179,13 +182,9 @@ def test_calibration_restarts_hold_after_read_error():
         dev.chip.batch(report(1, 2, 9), report(2, 3, 1))
 
     dev.chip.poll = poll
-    with patch.object(d, "time", clock):
-        try:
-            dev.prepare(calibrate=True)
-        except SystemExit:
-            pass
-    assert dev.chip.saved and failed
-    assert 5.5 <= clock.now < 5.6
+    calibrate(dev, clock)
+    assert failed
+    assert 35.5 <= clock.now < 35.7  # gyro restarts, then six 5s poses
 
 
 def test_calibration_restarts_hold_after_cached_reports():
@@ -200,14 +199,98 @@ def test_calibration_restarts_hold_after_cached_reports():
         dev.chip.batch(report(1, 2, 9), report(2, 3, 1))
 
     dev.chip.poll = poll
-    with patch.object(d, "time", clock):
+    calibrate(dev, clock)
+    assert 36 <= clock.now < 36.2
+    assert len(polls) >= 3600
+
+
+def calibrate(dev, clock, stdin=None):
+    output = io.StringIO()
+    with patch.object(d, "time", clock), patch.object(sys, "stdin", stdin), redirect_stdout(output):
         try:
             dev.prepare(calibrate=True)
-        except SystemExit:
-            pass
+        except SystemExit as exc:
+            assert exc.code in (0, None)
+        else:
+            raise AssertionError("calibration must exit")
     assert dev.chip.saved
-    assert 6 <= clock.now < 6.1
-    assert len(polls) >= 600
+    return output.getvalue()
+
+
+def test_stages_independent_and_all_six_prompts_before_automatic_save():
+    dev = device()
+    clock = Clock()
+
+    def poll():
+        # The two targets are never reached at the same time.
+        gyro, accel = (3, 0) if clock.now < 3.1 else (1, 2)
+        dev.chip.batch(report(1, accel, 9), report(2, gyro, 1))
+
+    dev.chip.poll = poll
+    log = calibrate(dev, clock, io.StringIO("s"))
+    assert log.index("1/2 Gyroscope") < log.index("2/2 Accelerometer") < log.index("Pose 1/6")
+    assert log.count("Pose ") == 6 and "Press S" not in log
+    for i, pose in enumerate(dev.POSES, 1):
+        assert f"Pose {i}/6: {pose}" in log
+    assert 33 <= clock.now < 33.2
+
+
+def test_accel_hold_restarts_after_error_or_gap_and_prompts_repeat():
+    for fault in ("error", "gap", "low"):
+        dev = device()
+        clock = Clock()
+
+        def poll():
+            if 32 <= clock.now < 33:
+                if fault == "error":
+                    raise RuntimeError("read failed")
+                if fault == "gap":
+                    return
+                dev.chip.batch(report(1, 1, 9), report(2, 3, 1))
+            else:
+                dev.chip.batch(report(1, 2, 9), report(2, 3, 1))
+
+        dev.chip.poll = poll
+        log = calibrate(dev, clock)
+        assert log.count("Pose 1/6") == 2
+        assert 36 <= clock.now < 36.1
+
+
+def test_terminal_save_below_target_and_abort_restore_settings():
+    if os.name != "posix":
+        return
+    import termios
+
+    for abort in (False, True):
+        dev = device()
+        clock = Clock()
+        master, slave = os.openpty()
+        with os.fdopen(master, "wb", buffering=0) as keyboard, os.fdopen(slave) as terminal:
+            original = termios.tcgetattr(slave)
+            sent = False
+
+            def poll():
+                nonlocal sent
+                if clock.now > 4 and not sent:
+                    sent = True
+                    if abort:
+                        raise KeyboardInterrupt
+                    keyboard.write(b"xS")  # no Enter
+                    raise OSError("no fresh sample")
+                if sent and clock.now < 4.5:
+                    return
+                dev.chip.batch(report(1, 1, 9), report(2, 3, 1))
+
+            dev.chip.poll = poll
+            try:
+                log = calibrate(dev, clock, terminal)
+            except KeyboardInterrupt:
+                assert abort and not dev.chip.saved
+            else:
+                assert "[S] Save now" in log
+                assert not abort and "Manual save requested at accel=1" in log
+                assert 4.5 <= clock.now < 4.6
+            assert termios.tcgetattr(slave) == original
 
 
 if __name__ == "__main__":

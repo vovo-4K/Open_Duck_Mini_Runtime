@@ -573,8 +573,9 @@ def step_imu_cal(ctx):
         print(green(f"  imu_upside_down = {up} saved."))
     if kind == "bno085":
         print("\n  The BNO085 calibrates gyro and accel on the chip.")
-        print("  Hold still for the gyro, then a few stable poses for the accel.")
-        print("  Accel medium (2) is enough; high (3) rarely appears.")
+        print("  Keep still for the gyro, then follow the six timed pose prompts.")
+        print("  Accel saves automatically at level 2 after the sequence.")
+        print("  During the poses, press S to save early or Ctrl+C to cancel.")
         print("  The profile is saved on the chip, not in imu_calib_data.pkl.\n")
     else:
         print("\n  Now the calibration (hold the gyro still, ~6 accel orientations).")

@@ -17,8 +17,10 @@ writes its dynamic calibration into its own flash.
 """
 import os
 import pickle
+import sys
 import time
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -167,81 +169,54 @@ def mounted_sample(gyro, accel, upside_down):
     )
 
 
-def wait_for_gyro_accel(read_status, pause_s=0.5, gyro_ready=3, accel_ready=3,
-                        stable_s=0.0, clock=None, poll_s=None):
-    """Block until gyro and accel stay at their ready levels.
-
-    `read_status()` returns (gyro_level, accel_level, note), or None between
-    reports. Streaming devices poll at `poll_s` and print every `pause_s`.
-    Levels are 0..3. The BNO055 is ready at 3. The BNO085 accelerometer
-    settles at 2 (medium) and rarely reports 3, so its ready level is lower.
-    `stable_s` keeps a one-sample flicker from saving. `clock` is injectable
-    for tests; the default is monotonic time.
-    """
-    clock = time.monotonic if clock is None else clock
+def wait_for_gyro_accel(read_status, pause_s=0.5):
+    """BNO055 reports both accuracy levels together. Ignore the magnetometer."""
     print("=== IMU calibration ===")
     print("The walk policy only uses GYRO + ACCEL, so we calibrate those and")
     print("IGNORE the magnetometer (motors disturb it and it never converges).")
     print("  GYRO  : hold the duck perfectly still for a few seconds")
     print("  ACCEL : hold it in several stable poses (each side/face down),")
-    print(f"          pausing a couple seconds on each, until accel reaches {accel_ready}")
-    print(f"Ctrl+C aborts. Completes once gyro stays at {gyro_ready} "
-          f"and accel at {accel_ready}.")
-    print("")
-    held_since = last_ready = next_print = None
+    print("          pausing a couple seconds on each, until accel reaches 3")
+    print("Ctrl+C aborts. Completes once gyro and accel both reach 3.")
     while True:
-        start = clock()
-        status = read_status()
-        now = clock()
-        if (poll_s is not None and last_ready is not None
-                and now - last_ready > BNO08X_MAX_GAP_S):
-            held_since = None
-        if next_print is None or now >= next_print:
-            if status is None:
-                print("  Waiting for fresh gyro and accel reports")
-            else:
-                gyro_c, accel_c, note = status
-                print(
-                    f"  status  gyro={gyro_c}  accel={accel_c}  "
-                    f"(need gyro {gyro_ready}, accel {accel_ready})   {note}"
-                )
-            next_print = now + pause_s
-        # A poll between reports cannot start or confirm the hold.
-        if status is not None:
-            gyro_c, accel_c, _ = status
-            if int(gyro_c) < gyro_ready or int(accel_c) < accel_ready:
-                held_since = None
-            else:
-                last_ready = now
-                if held_since is None:
-                    held_since = now
-                    if stable_s > 0:
-                        print(f"  holding {stable_s:.0f}s before save")
-                if now - held_since >= stable_s:
-                    print("Gyro + accel calibrated.")
-                    return
-        time.sleep(pause_s if poll_s is None else max(0, poll_s - (now - start)))
+        gyro, accel, note = read_status()
+        print(f"  status  gyro={gyro}  accel={accel}  (need gyro 3, accel 3)   {note}")
+        if gyro >= 3 and accel >= 3:
+            print("Gyro + accel calibrated.")
+            return
+        time.sleep(pause_s)
+
+
+@contextmanager
+def _save_key():
+    """Poll a real terminal without blocking I2C or disabling Ctrl+C."""
+    if not sys.stdin or not sys.stdin.isatty() or os.name != "posix":
+        yield None
+        return
+
+    import select
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    original = termios.tcgetattr(fd)
+
+    def pressed():
+        return bool(select.select([fd], [], [], 0)[0]) and os.read(fd, 1).lower() == b"s"
+
+    try:
+        tty.setcbreak(fd)
+        yield pressed
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, original)
 
 
 def run_calibration(device, pause_s=0.5):
-    """Wait for gyro + accel, persist, then leave the process.
-
-    `device` provides begin_calibration(), calibration_levels() and
-    save_calibration(). calibration_targets() and calibration_stable_s()
-    default to the BNO055 bar (both at 3, no hold) when the device has none.
-    Exiting matches calibrate_imu.py: the script's only job is the calibration.
-    """
+    """Run the chip's interactive procedure, save once, then exit calibrate_imu.py."""
     device.begin_calibration()
-    targets = getattr(device, "calibration_targets", None)
-    gyro_ready, accel_ready = (3, 3) if targets is None else targets()
-    stable_s = getattr(device, "calibration_stable_s", lambda: 0.0)()
-    wait_for_gyro_accel(
-        device.calibration_levels, pause_s=pause_s,
-        gyro_ready=gyro_ready, accel_ready=accel_ready, stable_s=stable_s,
-        poll_s=getattr(device, "poll_interval_s", None),
-    )
+    device.wait_for_calibration(pause_s)
     device.save_calibration()
-    exit()
+    raise SystemExit
 
 
 class ImuDevice(ABC):
@@ -264,16 +239,13 @@ class ImuDevice(ABC):
         return None
 
     def calibration_levels(self):
-        """(gyro_level, accel_level, note), each level 0..3."""
+        """(gyro_level, accel_level, note) or None between reports.
+        Levels are 0..3 or None on a read error.
+        """
         raise NotImplementedError
 
-    def calibration_targets(self):
-        """Minimum (gyro, accel) accuracy that counts as calibrated."""
-        return 3, 3
-
-    def calibration_stable_s(self):
-        """Seconds both targets must hold before the profile is saved."""
-        return 0.0
+    def wait_for_calibration(self, pause_s):
+        wait_for_gyro_accel(self.calibration_levels, pause_s)
 
     def save_calibration(self):
         return None
@@ -370,11 +342,15 @@ class Bno085Device(ImuDevice):
     Gyro and accel come from the calibrated reports, in rad/s and m/s^2, then
     `duck_frame` puts them in the same axes the BNO055 remap produces. There
     is no host offset file: interactive calibration arms the chip and, once
-    the gyro is high (3) and the accel has held medium (2), saves that
-    profile into the chip. Accel high (3) is rarely reported.
+    both stages finish, saves one profile into the chip. Accel high (3)
+    is rarely reported, so the automatic target is medium (2).
     """
 
     poll_interval_s = BNO08X_REPORT_INTERVAL_US / 1_000_000
+    POSES = ("upright", "left side down", "right side down",
+             "beak down", "beak up", "upside down")
+    POSE_S = 5.0
+    STABLE_S = 3.0
 
     def __init__(self, upside_down=True):
         super().__init__(upside_down=upside_down)
@@ -437,14 +413,67 @@ class Bno085Device(ImuDevice):
             run_calibration(self)
         print("BNO085 calibration is stored on the chip (no imu_calib_data.pkl).")
 
-    def calibration_targets(self):
-        # Gyro reaches 3 by sitting still. Accel 3 (high) almost never arrives
-        # in this procedure; 2 (medium) is the level the chip settles at, and
-        # the one worth saving. Same scale the BNO055 prints, different bar.
-        return 3, 2
+    def wait_for_calibration(self, pause_s):
+        print("=== BNO085 calibration (Ctrl+C to abort without saving) ===")
+        print("1/2 Gyroscope — Set the duck down and keep it completely still.")
+        self._wait_for_stage("gyro", 3, pause_s)
+        print("2/2 Accelerometer — Hold each pose still for 2–3 seconds.")
+        print(f"Switch every {self.POSE_S:g}s when prompted. After six poses, the profile saves")
+        print(f"when accel holds level 2 or higher for {self.STABLE_S:g}s. Otherwise the poses repeat.")
+        with _save_key() as pressed:
+            if pressed:
+                print("Press S to save now, even below target. Ctrl+C cancels without saving.")
+            self._wait_for_stage("accel", 2, pause_s, self.POSES, pressed)
 
-    def calibration_stable_s(self):
-        return 3.0
+    def _wait_for_stage(self, sensor, target, pause_s, poses=(), save_pressed=None):
+        """Keep draining both streams, but time only the current sensor's accuracy."""
+        held_since = last_ready = next_print = None
+        pose_count = 0
+        next_pose = time.monotonic()
+        sequence_done = not poses
+        while True:
+            start = time.monotonic()
+            status = self.calibration_levels()
+            now = time.monotonic()
+            if last_ready is not None and now - last_ready > BNO08X_MAX_GAP_S:
+                held_since = None
+
+            if pose_count == len(poses) and now >= next_pose:
+                sequence_done = True
+            if status is None:
+                message = "Waiting for fresh reports"
+            else:
+                gyro, accel, note = status
+                level = gyro if sensor == "gyro" else accel
+                message = note if level is None else f"{sensor}={level} (target {target})"
+                if level is None or level < target:
+                    held_since = None
+                else:
+                    last_ready = now
+                    if held_since is None:
+                        held_since = now
+                    held = now - held_since
+                    message += f"  stable {min(held, self.STABLE_S):.1f}/{self.STABLE_S:.0f}s"
+                    if sequence_done and held >= self.STABLE_S:
+                        print(f"  {sensor} reached target.")
+                        return
+                if level is not None and save_pressed and save_pressed():
+                    print(f"  Manual save requested at accel={level} (target {target}).")
+                    return
+
+            if poses and now >= next_pose:
+                index = pose_count % len(poses)
+                shortcut = "  [S] Save now  [Ctrl+C] Cancel" if save_pressed else ""
+                print(f"  Pose {index + 1}/{len(poses)}: {poses[index]}. Hold still.{shortcut}")
+                pose_count += 1
+                next_pose = now + self.POSE_S
+                next_print = now
+            if next_print is None or now >= next_print:
+                if poses:
+                    message += f"  |  next prompt in {next_pose - now:.1f}s"
+                print(f"    {message}")
+                next_print = now + pause_s
+            time.sleep(max(0, self.poll_interval_s - (time.monotonic() - start)))
 
     def begin_calibration(self):
         # Arms accel, gyro and mag calibration inside the sensor hub. The wait
@@ -459,11 +488,11 @@ class Bno085Device(ImuDevice):
             pair = self._read_reports()
         except (OSError, RuntimeError) as exc:
             # A failed poll breaks the hold even if the driver cached good levels.
-            return 0, 0, f"[IMU read failed: {exc}]"
+            return None, None, f"[IMU read failed: {exc}]"
         if pair is None:
             return None
         (_, gyro_c), (_, accel_c) = pair
-        return gyro_c, accel_c, "[saved on the chip, mag ignored]"
+        return gyro_c, accel_c, ""
 
     def save_calibration(self):
         self.chip.save_calibration_data()
