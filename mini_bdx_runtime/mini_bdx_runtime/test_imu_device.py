@@ -106,26 +106,8 @@ def test_wait_for_gyro_accel_needs_both_at_3():
     assert n["i"] == 2
 
 
-def test_bno085_accel_medium_is_ready_and_must_hold():
-    assert d.Bno085Device.calibration_targets(None) == (3, 2)
-    assert d.Bno085Device.calibration_stable_s(None) == 3.0
-    # The reading that hung on the duck: gyro already 3, accel stuck at 2.
-    times = iter([0.0, 0.0, 1.0, 1.0, 3.0, 3.0])
-    n = {"i": 0}
-
-    def read():
-        n["i"] += 1
-        return 3, 2, "[saved on the chip, mag ignored]"
-
-    d.wait_for_gyro_accel(
-        read, pause_s=0, gyro_ready=3, accel_ready=2, stable_s=3.0,
-        clock=lambda: next(times),
-    )
-    assert n["i"] == 3
-
-
 def test_run_calibration_saves_then_exits():
-    class Dev:
+    class Dev(d.Bno055Device):
         def __init__(self):
             self.began = False
             self.saved = False

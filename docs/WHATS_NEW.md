@@ -199,9 +199,15 @@ mounting tilt reads as a permanent lean and biases the walk. v2.5 adds:
 - A real **`imu_trim`** (pitch/roll) applied to accel + gyro on top of the axis remap.
 - `scripts/imu_health_check.py` — a read-only tool that measures the residual mounting
   tilt, confirms gravity sits on +Z, checks gyro bias, and offers to save the trim.
-- A **no-hang calibration** (`scripts/calibrate_imu.py`) that ignores the magnetometer
-  (the motors disturb it and it never converges) and finishes as soon as gyro + accel
-  are calibrated, saving to `~/imu_calib_data.pkl` in HOME so it loads from any cwd.
+- **IMU calibration** (`python3 scripts/calibrate_imu.py`) ignores the magnetometer.
+  The BNO055 saves both offsets to `~/imu_calib_data.pkl`. For the BNO085, keep the
+  duck still until the gyro holds level 3 for three seconds. Then follow the six
+  accelerometer prompts in an interactive terminal (use `ssh -t` for a remote
+  command). Hold each pose still for 2–3 seconds and press **Enter** when ready
+  to move on. After you confirm the last pose, the profile saves once accuracy
+  holds at level 2 or higher for three seconds. While waiting, press **Enter**
+  to repeat the sequence. During the accelerometer stage, **S** saves the current
+  profile even below target. **Ctrl+C** cancels without saving.
 - **Live trim tuning** while walking — from the gamepad (**RB + D-pad**, **RB + Y** to
   save) or the phone's IMU-trim card — so you dial out a lean in real time.
 
