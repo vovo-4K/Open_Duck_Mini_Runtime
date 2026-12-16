@@ -18,22 +18,36 @@
 # This deliberately does NOT touch ~/duck_config.json (per-robot: offsets, IMU trim,
 # feature flags) — use scripts/apply_stability_defaults.py to seed the walk tuning.
 #
-# Just double-click this file (it lives in the repo root).
+# On Ubuntu, run ./mac_transfer.command or source it from Bash.
 # On Windows, use windows_transfer.ps1 instead (same deploy, PowerShell).
+
+# When sourced, keep strict mode, traps and exit inside a separate Bash process.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  /bin/bash "${BASH_SOURCE[0]}" "$@"
+  return $?
+fi
 
 set -euo pipefail
 
-# Keep the Terminal window open so you can read the output / any errors.
+# Pause on both success and failure without blocking unattended runs.
 HASH_LIST=""
 cleanup() {
-  if [ -n "${HASH_LIST}" ]; then rm -f "${HASH_LIST}"; fi
-  echo
-  read -r -p "Press Return to close. "
+  local status=$?
+  if [ -n "${HASH_LIST}" ]; then rm -f "${HASH_LIST}" || true; fi
+  if [[ -t 0 ]]; then
+    echo
+    read -r -p "Press Enter to finish. " || true
+  fi
+  return "$status"
 }
 trap cleanup EXIT
 
-# This script lives in the repo root; resolve it regardless of where it's run.
-LOCAL_ROOT="$(cd "$(dirname "$0")" && pwd)"
+# Resolve Ubuntu shortcuts to the script in the checkout, even from another cwd.
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+if command -v realpath >/dev/null 2>&1; then
+  SCRIPT_PATH="$(realpath "${SCRIPT_PATH}")"
+fi
+LOCAL_ROOT="$(CDPATH= cd -- "$(dirname "${SCRIPT_PATH}")" && pwd -P)"
 
 # Default duck login. You can override it interactively below, so this script works
 # on any duck / any SSH login without editing the file.
@@ -86,6 +100,12 @@ FILES=(
   "scripts/first_time_setup.py|scripts"
   "scripts/analyze_falls.py|scripts"
   "scripts/voltage_sag_test.py|scripts"
+  # Replace older copies that still import removed servo helpers from duck_config.
+  "scripts/configure_all_motors.py|scripts"
+  "scripts/configure_motor.py|scripts"
+  "scripts/check_voltage.py|scripts"
+  "scripts/record_data.py|scripts"
+  "scripts/new_record_data.py|scripts"
   # pip install -e . reads these; without them the duck keeps the old dependency list
   "setup.cfg|."
   "pyproject.toml|."

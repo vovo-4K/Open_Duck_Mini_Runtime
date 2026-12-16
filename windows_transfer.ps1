@@ -47,6 +47,12 @@ $Files = @(
   'scripts/first_time_setup.py',
   'scripts/analyze_falls.py',
   'scripts/voltage_sag_test.py',
+  # Replace older copies that still import removed servo helpers from duck_config.
+  'scripts/configure_all_motors.py',
+  'scripts/configure_motor.py',
+  'scripts/check_voltage.py',
+  'scripts/record_data.py',
+  'scripts/new_record_data.py',
   # pip install -e . reads these; without them the duck keeps the old dependency list
   'setup.cfg',
   'pyproject.toml',
