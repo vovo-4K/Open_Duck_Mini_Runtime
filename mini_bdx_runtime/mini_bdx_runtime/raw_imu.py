@@ -18,6 +18,94 @@ except ImportError:
     from imu_device import open_imu_device
 
 
+class ImuDiag:
+    """Throttled record of a lost IMU link.
+
+    One exception, or half a second with no sample, is a failure. A message
+    that is not already in the log is printed at once. A repeat of a message
+    already logged waits `warn_every_s`. A good sample prints one recovery line.
+    """
+
+    def __init__(self, warn_every_s=5.0, empty_warn_s=0.5, clock=None, warn=None):
+        self.warn_every_s = float(warn_every_s)
+        self.empty_warn_s = float(empty_warn_s)
+        self._clock = clock or time.monotonic
+        self._warn = warn or (lambda msg: print(msg, flush=True))
+        self.comm_errors = 0
+        self.last_error = ""
+        self._failing = False
+        self._logged = {}
+        self._empty_since = None
+        self._stall_counted = False
+
+    def note_exception(self, exc):
+        self.comm_errors += 1
+        self._empty_since = None
+        self._stall_counted = False
+        text = str(exc).strip() or type(exc).__name__
+        self.last_error = text
+        self._failing = True
+        self._warn_limited(
+            f"[IMU] communication error ({self.comm_errors}): {text}",
+            "error:" + text,
+        )
+
+    def note_empty(self):
+        """A missing sample. A short gap is normal; a long one is a stalled link."""
+        now = self._clock()
+        if self._empty_since is None:
+            self._empty_since = now
+            return
+        silent = now - self._empty_since
+        if silent < self.empty_warn_s:
+            return
+        if not self._stall_counted:
+            self.comm_errors += 1
+            self._stall_counted = True
+        self.last_error = f"no sample for {silent:.1f}s"
+        self._failing = True
+        self._warn_limited(f"[IMU] no sample for {silent:.1f}s", "no sample")
+
+    def note_sample(self):
+        self._empty_since = None
+        self._stall_counted = False
+        if not self._failing:
+            return
+        self._warn(
+            f"[IMU] communication recovered ({self.comm_errors} errors)"
+        )
+        self._failing = False
+        self._logged.clear()
+
+    def _warn_limited(self, message, key):
+        """Print `message` now when `key` is not already in the log.
+        A repeat of a key already logged waits out the throttle."""
+        now = self._clock()
+        seen = self._logged.get(key)
+        if seen is not None and now - seen < self.warn_every_s:
+            return
+        self._warn(message)
+        self._logged[key] = now
+
+    def public(self):
+        err = self.last_error
+        if len(err) > 80:
+            err = err[:79] + "…"
+        return {
+            "comm_errors": self.comm_errors,
+            "last_error": err,
+            "failing": self._failing,
+        }
+
+    def reset(self):
+        self.comm_errors = 0
+        self.last_error = ""
+        self._failing = False
+        self._logged.clear()
+        self._empty_since = None
+        self._stall_counted = False
+
+
 class Imu:
     def __init__(
         self, sampling_freq, user_pitch_bias=0, calibrate=False, upside_down=True,
@@ -49,6 +137,7 @@ class Imu:
         }
         self.imu_queue = Queue(maxsize=1)
         self.glitches = 0            # impossible samples dropped (see imu_sanity)
+        self.diag = ImuDiag()
         Thread(target=self.imu_worker, daemon=True).start()
 
     def tare_x(self):
@@ -112,13 +201,16 @@ class Imu:
             try:
                 reading = self.device.read_gyro_accel()
             except Exception as e:
-                print("[IMU]:", e)
+                self.diag.note_exception(e)
+                time.sleep(0.02)    # a dead bus must not spin this thread
                 continue
 
             if reading is None:
+                self.diag.note_empty()
                 time.sleep(0.002)   # never spin while the chip has no sample yet
                 continue
 
+            self.diag.note_sample()
             data = self._publish_reading(reading[0], reading[1])
             if data is None:
                 # A corrupted sample is dropped and read again at once; the loop

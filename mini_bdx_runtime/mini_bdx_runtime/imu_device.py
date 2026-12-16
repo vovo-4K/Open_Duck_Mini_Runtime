@@ -8,8 +8,9 @@ it only has to hand back one sample, already in the duck frame.
 registers. A chip with no remap register (BNO085) uses the function. A chip
 that remaps itself (BNO055) must not apply it a second time.
 
-Both chips use the same 0..3 quality scale for gyro and accel (3 = fully
-calibrated). `run_calibration` waits for both, then asks the chip to persist.
+Both chips use the same 0..3 quality scale for gyro and accel. The BNO055 is
+ready at 3. The BNO085 accelerometer settles at 2 and rarely reports 3.
+`run_calibration` waits for that chip's bar, then asks the chip to persist.
 Persisting is not shared: the BNO055 writes offset registers out to
 ~/imu_calib_data.pkl and the host uploads them on every start; the BNO085
 writes its dynamic calibration into its own flash.
@@ -74,6 +75,52 @@ def capture_report_accuracy(chip, store, gyro_id, accel_id):
     chip._process_report = _process_report
 
 
+# SH-2 starts every channel-3 batch with a 5-byte time record. The manual's
+# ids are 0xFB (base timestamp) and 0xFA (rebase). The duck sends 0x7B in
+# that first byte: 0xFB with bit 7 clear. The sensor report follows in the
+# same cargo, so the prefix has to be stepped over, not waited out.
+_BATCH_TIME_RECORD = {0x7B: 5, 0xFB: 5, 0xFA: 5}
+
+
+def sensor_reports(data, report_length):
+    """Yield (report id, body) for the sensor reports in one channel-3 cargo.
+
+    A time prefix is skipped. An id whose length is unknown ends the walk:
+    the rest of the cargo cannot be aligned, and raising would kill startup
+    the way the Adafruit splitter does on KeyError.
+    """
+    index = 0
+    size = len(data)
+    while index < size:
+        report_id = data[index]
+        length = _BATCH_TIME_RECORD.get(report_id)
+        if length is None:
+            try:
+                length = report_length(report_id)
+            except KeyError:
+                return
+        end = index + length
+        if end > size:
+            return
+        if report_id not in _BATCH_TIME_RECORD:
+            yield report_id, data[index:end]
+        index = end
+
+
+def ignore_unknown_reports(chip):
+    """Replace the driver's packet handler so a 0x7B time prefix is skipped
+    and the sensor report in the same cargo is parsed."""
+    import adafruit_bno08x
+
+    def _handle_packet(packet):
+        for report_id, body in sensor_reports(
+            packet.data, adafruit_bno08x._report_length
+        ):
+            chip._process_report(report_id, body)
+
+    chip._handle_packet = _handle_packet
+
+
 def choose_bno08x_addresses(found):
     """I2C addresses to try. `found` is the set from a bus scan, or None when
     the scan itself failed (then both candidate addresses are tried)."""
@@ -113,28 +160,45 @@ def mounted_sample(gyro, accel, upside_down):
     )
 
 
-def wait_for_gyro_accel(read_status, pause_s=0.5):
-    """Block until gyro and accel are both at level 3.
+def wait_for_gyro_accel(read_status, pause_s=0.5, gyro_ready=3, accel_ready=3,
+                        stable_s=0.0, clock=None):
+    """Block until gyro and accel stay at their ready levels.
 
     `read_status()` returns (gyro_level, accel_level, note). `note` is printed
     unchanged so each chip can show the extra fields it actually has.
+    Levels are 0..3. The BNO055 is ready at 3. The BNO085 accelerometer
+    settles at 2 (medium) and rarely reports 3, so its ready level is lower.
+    `stable_s` keeps a one-sample flicker from saving. `clock` is injectable
+    for tests; the default is monotonic time.
     """
+    clock = time.monotonic if clock is None else clock
     print("=== IMU calibration ===")
     print("The walk policy only uses GYRO + ACCEL, so we calibrate those and")
     print("IGNORE the magnetometer (motors disturb it and it never converges).")
     print("  GYRO  : hold the duck perfectly still for a few seconds")
     print("  ACCEL : hold it in several stable poses (each side/face down),")
-    print("          pausing a couple seconds on each, until accel reaches 3")
-    print("Ctrl+C aborts. Completes automatically once gyro+accel are both 3.")
+    print(f"          pausing a couple seconds on each, until accel reaches {accel_ready}")
+    print(f"Ctrl+C aborts. Completes once gyro stays at {gyro_ready} "
+          f"and accel at {accel_ready}.")
     print("")
+    held_since = None
     while True:
         gyro_c, accel_c, note = read_status()
         print(
-            f"  status  gyro={gyro_c}  accel={accel_c}  (need both 3)   {note}"
+            f"  status  gyro={gyro_c}  accel={accel_c}  "
+            f"(need gyro {gyro_ready}, accel {accel_ready})   {note}"
         )
-        if int(gyro_c) >= 3 and int(accel_c) >= 3:
-            print("Gyro + accel calibrated.")
-            return
+        ready = int(gyro_c) >= gyro_ready and int(accel_c) >= accel_ready
+        if ready:
+            if held_since is None:
+                held_since = clock()
+                if stable_s > 0:
+                    print(f"  holding {stable_s:.0f}s before save")
+            if clock() - held_since >= stable_s:
+                print("Gyro + accel calibrated.")
+                return
+        else:
+            held_since = None
         time.sleep(pause_s)
 
 
@@ -142,11 +206,18 @@ def run_calibration(device, pause_s=0.5):
     """Wait for gyro + accel, persist, then leave the process.
 
     `device` provides begin_calibration(), calibration_levels() and
-    save_calibration(). Exiting matches calibrate_imu.py: the script's only
-    job is the calibration.
+    save_calibration(). calibration_targets() and calibration_stable_s()
+    default to the BNO055 bar (both at 3, no hold) when the device has none.
+    Exiting matches calibrate_imu.py: the script's only job is the calibration.
     """
     device.begin_calibration()
-    wait_for_gyro_accel(device.calibration_levels, pause_s=pause_s)
+    targets = getattr(device, "calibration_targets", None)
+    gyro_ready, accel_ready = (3, 3) if targets is None else targets()
+    stable_s = getattr(device, "calibration_stable_s", lambda: 0.0)()
+    wait_for_gyro_accel(
+        device.calibration_levels, pause_s=pause_s,
+        gyro_ready=gyro_ready, accel_ready=accel_ready, stable_s=stable_s,
+    )
     device.save_calibration()
     exit()
 
@@ -173,6 +244,14 @@ class ImuDevice(ABC):
     def calibration_levels(self):
         """(gyro_level, accel_level, note), each level 0..3."""
         raise NotImplementedError
+
+    def calibration_targets(self):
+        """Minimum (gyro, accel) accuracy that counts as calibrated."""
+        return 3, 3
+
+    def calibration_stable_s(self):
+        """Seconds both targets must hold before the profile is saved."""
+        return 0.0
 
     def save_calibration(self):
         return None
@@ -269,7 +348,8 @@ class Bno085Device(ImuDevice):
     Gyro and accel come from the calibrated reports, in rad/s and m/s^2, then
     `duck_frame` puts them in the same axes the BNO055 remap produces. There
     is no host offset file: interactive calibration arms the chip and, once
-    gyro and accel both read high accuracy, saves that profile into the chip.
+    the gyro is high (3) and the accel has held medium (2), saves that
+    profile into the chip. Accel high (3) is rarely reported.
     """
 
     def __init__(self, upside_down=True):
@@ -285,6 +365,7 @@ class Bno085Device(ImuDevice):
 
         i2c = busio.I2C(board.SCL, board.SDA)
         self.chip, self.address = self._open(i2c, BNO08X_I2C)
+        ignore_unknown_reports(self.chip)
         capture_report_accuracy(
             self.chip, self._accuracy, self._gyro_id, self._accel_id
         )
@@ -325,6 +406,15 @@ class Bno085Device(ImuDevice):
         if calibrate:
             run_calibration(self)
         print("BNO085 calibration is stored on the chip (no imu_calib_data.pkl).")
+
+    def calibration_targets(self):
+        # Gyro reaches 3 by sitting still. Accel 3 (high) almost never arrives
+        # in this procedure; 2 (medium) is the level the chip settles at, and
+        # the one worth saving. Same scale the BNO055 prints, different bar.
+        return 3, 2
+
+    def calibration_stable_s(self):
+        return 3.0
 
     def begin_calibration(self):
         # Arms accel, gyro and mag calibration inside the sensor hub. The wait
