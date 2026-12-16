@@ -330,10 +330,11 @@ first: it has the parts, the defaults and the ordered first-test plan for a real
   `flight_recorder`, `command_slew`.
 - `rustypot` 0.1.0 cannot read voltage, so there is no voltage read while walking. Use
   `scripts/voltage_sag_test.py` (pypot, relative knee moves only) for the supply under load.
-- Both deploy scripts verify what arrived: `mac_transfer.command` compares a checksum per
-  file, `windows_transfer.ps1` one for the archive; both parse-check the Python files on
-  the duck and stop if anything is broken. The Windows change is untested on Windows
-  (its duck-side shell part was run locally).
+- Both deploy scripts hash first and copy only files that differ, then hash the copy
+  again: `mac_transfer.command` compares an MD5 per file, `windows_transfer.ps1` checks
+  the archive before extracting and each extracted file after. Both parse-check the
+  Python files on the duck and stop if anything is broken. The Windows change is
+  untested on Windows (its duck-side shell part was run locally).
 - Web UI: the TUNE sheet is tabbed; the IMU trim card moved into Walk → Calibration.
 
 ### New 2026-11-06 — **NOT yet tested on hardware**
@@ -429,15 +430,17 @@ co-author trailer (user discloses in the README instead); do NOT re-add it.
 ## Deploying code
 
 - **`mac_transfer.command`** (repo root, double-click / `bash mac_transfer.command`;
-  formerly `transfer.command`) scp's every file in its `FILES` list to the duck via a
-  reused ControlMaster connection, backing each up once as `<file>.orig`, and prints an
-  ordered **new-duck bring-up checklist**. It deliberately does NOT touch
-  `~/duck_config.json`. When you add/rename a runtime file, **add it to `FILES`** (the
-  walk loop imports it at runtime — a missing entry = a broken duck).
+  formerly `transfer.command`) asks the duck for an MD5 of every file in `FILES` over
+  one reused ControlMaster connection, then scp's only the files that differ, backing
+  each up once as `<file>.orig` and hashing the copy again. It prints an ordered
+  **new-duck bring-up checklist**. It deliberately does NOT touch `~/duck_config.json`.
+  When you add/rename a runtime file, **add it to `FILES`** (the walk loop imports it
+  at runtime — a missing entry = a broken duck).
 - **`windows_transfer.ps1`** is the Windows twin (PowerShell; built-in ssh/scp/tar). It
-  has **no ControlMaster** (unsupported on Windows OpenSSH), so it instead `tar`s the
-  files, `scp`s the one archive, and extracts it on the robot with the same `.orig`
-  backups → **2 password prompts**. **Keep its `$Files` list in sync with `FILES`.**
+  has **no ControlMaster** (unsupported on Windows OpenSSH), so it SSHes once for the
+  hashes, then `tar`s only the files that differ, `scp`s that archive, and extracts it
+  on the robot with the same `.orig` backups. One password if nothing changed, three if
+  something did. **Keep its `$Files` list in sync with `FILES`.**
 - The web server is served **inside the walk/head-puppet process** — code changes to it
   (e.g. `web_control.py`) take effect only when the user **restarts the walk**.
 
