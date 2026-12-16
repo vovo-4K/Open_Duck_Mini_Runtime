@@ -11,12 +11,15 @@ libraries are installed, through motor IDs / offsets / IMU calibration + trim,
 walk tuning, expression features, the Xbox controller and the phone captive
 portal, to a final verification that says "this duck is good to go".
 
-  * Every step is SKIPPABLE (Enter = run, s = skip, a = run all remaining, q = quit).
+  * ↑ / ↓ move between steps. Enter runs the highlighted step. A step that
+    already passed asks before it runs again. s skips, a runs every not-yet-done
+    step from here on, f starts the checklist fresh (saved progress only —
+    ~/duck_config.json is left alone), q quits.
   * Nothing is destructive: config is always written backup-first, and each step
     just orchestrates the existing per-purpose scripts (so their own prompts and
     safety still apply).
   * Progress is remembered (~/.openduck_setup_progress.json) so you can stop and
-    resume — already-done steps are shown with a check mark.
+    resume — already-done steps are shown with a check mark and can be run again.
 
 Run it ON THE DUCK (from the repo), ideally in the project venv:
 
@@ -118,13 +121,11 @@ def render(steps, status, current):
     for i, st in enumerate(steps):
         mark = ICON.get(status.get(st["key"], "pending"), dim("·"))
         num = f"{i + 1:>2}."
-        title = st["title"]
-        if i == current:
-            print("  " + cyan("▶") + " " + num + " " + bold(title))
-        else:
-            faint = status.get(st["key"], "pending") == "pending" and i > current
-            line = f"  {mark} {num} {title}"
-            print(dim(line) if faint else line)
+        pointer = cyan("▶") if i == current else " "
+        title = bold(st["title"]) if i == current else st["title"]
+        line = f"  {pointer} {mark} {num} {title}"
+        faint = status.get(st["key"], "pending") == "pending" and i > current
+        print(dim(line) if faint else line)
     print()
 
 
@@ -199,17 +200,19 @@ def load_config():
         return {}
 
 
-def load_state():
+def load_state(path=None):
+    path = STATE_PATH if path is None else path
     try:
-        return set(json.load(open(STATE_PATH)).get("done", []))
+        return set(json.load(open(path)).get("done", []))
     except (FileNotFoundError, ValueError):
         return set()
 
 
-def save_state(done):
+def save_state(done, path=None):
+    path = STATE_PATH if path is None else path
     try:
         json.dump({"done": sorted(done), "ts": time.strftime("%Y-%m-%d %H:%M:%S")},
-                  open(STATE_PATH, "w"), indent=2)
+                  open(path, "w"), indent=2)
     except OSError:
         pass
 
@@ -219,6 +222,226 @@ def pause():
         input(dim("\n  ↵ Enter to continue … "))
     except (EOFError, KeyboardInterrupt):
         pass
+
+
+# ------------------------------------------------------------------ menu
+# Line input swallows arrow keys (readline edits the prompt), so a real
+# terminal is read one key at a time. Piped input still accepts up/down
+# and the letter commands, one per line.
+
+MENU_HELP = "  ↑↓ move    ↵ run    s skip    a run remaining    f fresh start    q quit"
+
+_KEY_ACTIONS = {
+    "run": "run",
+    "s": "skip",
+    "skip": "skip",
+    "a": "all",
+    "all": "all",
+    "f": "fresh",
+    "fresh": "fresh",
+    "q": "quit",
+    "quit": "quit",
+    "up": "up",
+    "k": "up",
+    "down": "down",
+    "j": "down",
+    "\r": "run",
+    "\n": "run",
+    "\x1b[A": "up",
+    "\x1b[B": "down",
+    "\x1bOA": "up",
+    "\x1bOB": "down",
+    "\x03": "quit",
+    "\x04": "quit",
+}
+
+
+def decode_key(seq, empty_means="run"):
+    """Map one keypress, or one line of piped input, to a menu action.
+
+    Returns up, down, run, skip, all, fresh, quit, or None. An empty read
+    is Enter in line mode and EOF on a raw terminal, so the caller passes
+    empty_means.
+    """
+    if seq is None:
+        return "quit"
+    if seq == "":
+        return empty_means
+    if seq in _KEY_ACTIONS:
+        return _KEY_ACTIONS[seq]
+    if isinstance(seq, str) and seq.startswith("\x1b") and seq[-1:] in "ABCD":
+        return {"A": "up", "B": "down"}.get(seq[-1])
+    if isinstance(seq, str):
+        return _KEY_ACTIONS.get(seq.lower())
+    return None
+
+
+def move_cursor(cursor, action, n):
+    if n <= 0:
+        return 0
+    if action == "up":
+        return max(0, cursor - 1)
+    if action == "down":
+        return min(n - 1, cursor + 1)
+    return cursor
+
+
+def first_open(status, steps=None):
+    """Index of the first step that is not already passed, else 0."""
+    steps = STEPS if steps is None else steps
+    for i, step in enumerate(steps):
+        if status.get(step["key"]) != "done":
+            return i
+    return 0
+
+
+def steps_to_run(cursor, status, action, steps=None):
+    """Indexes to execute for Enter (`run`) or `all`.
+
+    Enter runs the highlighted step even when it already passed.
+    `all` runs every step from here on that is not already passed.
+    """
+    steps = STEPS if steps is None else steps
+    if action == "run":
+        if 0 <= cursor < len(steps):
+            return [cursor]
+        return []
+    if action != "all":
+        return []
+    return [i for i in range(max(cursor, 0), len(steps))
+            if status.get(steps[i]["key"]) != "done"]
+
+
+def next_cursor(after_index, n):
+    if n <= 0:
+        return 0
+    return min(max(after_index, 0) + 1, n - 1)
+
+
+def needs_rerun_confirm(status, key, action):
+    """A passed step is re-run only after a yes — Enter must not launch it."""
+    return action == "run" and status.get(key) == "done"
+
+
+def apply_skip(status, cursor, steps=None):
+    """Skip the highlighted step. A passed step keeps its check mark."""
+    steps = STEPS if steps is None else steps
+    key = steps[cursor]["key"]
+    if status.get(key) != "done":
+        status[key] = "skipped"
+    return next_cursor(cursor, len(steps))
+
+
+def record_result(status, done_keys, key, ok, path=None):
+    """Remember a step result. A failed re-run is no longer saved as passed."""
+    if ok:
+        status[key] = "done"
+        done_keys.add(key)
+    else:
+        status[key] = "failed"
+        done_keys.discard(key)
+    save_state(done_keys, path)
+    return status[key]
+
+
+def fresh_start(status, done_keys, path=None):
+    """Clear the saved checklist and mark every step not done.
+
+    Writes only the progress file. duck_config.json is not touched.
+    """
+    done_keys.clear()
+    for step in STEPS:
+        status[step["key"]] = "pending"
+    save_state(done_keys, path)
+
+
+def _read_tty_key():
+    """Read one key straight from the terminal fd.
+
+    sys.stdin's buffer would swallow the rest of an arrow sequence, and
+    select() would then think the key was a bare Escape.
+    """
+    import select
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        # TCSADRAIN keeps a key that arrived while the menu was drawing.
+        # TCSAFLUSH would throw that key away.
+        tty.setcbreak(fd, termios.TCSADRAIN)
+        raw = os.read(fd, 1)
+        if not raw:
+            return ""
+        ch = raw.decode("utf-8", "replace")
+        if ch != "\x1b":
+            return ch
+        seq = ch
+        while select.select([fd], [], [], 0.03)[0]:
+            nxt = os.read(fd, 1)
+            if not nxt:
+                break
+            seq += nxt.decode("utf-8", "replace")
+            if seq[-1] in "ABCD~" or len(seq) >= 8:
+                break
+        return seq
+    except KeyboardInterrupt:
+        return "\x03"
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def read_menu_action():
+    """One menu action. Arrows work on a terminal; a pipe accepts words."""
+    if not sys.stdin.isatty():
+        try:
+            raw = input("  › ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return "quit"
+        return decode_key(raw, empty_means="run")
+    try:
+        seq = _read_tty_key()
+    except KeyboardInterrupt:
+        return "quit"
+    if seq == "":
+        return "quit"
+    return decode_key(seq, empty_means="quit")
+
+
+def print_menu_chrome(step, status, index, n):
+    state = status.get(step["key"], "pending")
+    print("  " + bold(f"Step {index + 1}/{n}: {step['title']}"))
+    if state == "done":
+        print(green("  Already passed. Enter asks to run it again."))
+    elif state == "failed":
+        print(red("  Last run failed. Enter tries again."))
+    elif state == "skipped":
+        print(yellow("  Skipped. Enter runs it."))
+    print()
+    print(dim(MENU_HELP))
+
+
+def run_steps(indexes, status, done_keys, ctx):
+    """Run the given step indexes. Returns the last index run, or None."""
+    last = None
+    for i in indexes:
+        step = STEPS[i]
+        render(STEPS, status, i)
+        print_menu_chrome(step, status, i, len(STEPS))
+        print()
+        try:
+            ok, note = step["run"](ctx)
+        except Exception as e:  # noqa: BLE001 — one step must not kill the menu
+            ok, note = False, f"unexpected error: {e}"
+        record_result(status, done_keys, step["key"], ok)
+        if ok:
+            print(green(f"\n  ✓ {step['title']} — {note}"))
+        else:
+            print(red(f"\n  ✗ {step['title']} — {note}"))
+            print(dim("    (highlight it and press Enter to try again)"))
+        pause()
+        last = i
+    return last
 
 
 # ============================================================= STEP ACTIONS
@@ -492,6 +715,7 @@ def final_summary(status, ctx):
     print(dim("\n  Start the walk:  cd scripts && python v2_rl_walk_mujoco.py "
               "--onnx_model_path <path>/BEST_WALK_ONNX_2.onnx"))
     print(dim("  Re-run setup (fully or partially):  python scripts/first_time_setup.py"))
+    print(dim("  In the menu: ↑↓ move, Enter re-runs a passed step, f starts fresh."))
     print(dim("\n  — Script created by Max Schmierer 🦆"))
 
 
@@ -499,50 +723,51 @@ def main():
     done_keys = load_state()
     status = {s["key"]: ("done" if s["key"] in done_keys else "pending") for s in STEPS}
     ctx = {"needs_reboot": False}
-    auto = False
+    cursor = first_open(status)
 
-    i = 0
-    while i < len(STEPS):
-        step = STEPS[i]
-        render(STEPS, status, i)
-        already = status[step["key"]] == "done"
-        print("  " + bold(f"Step {i + 1}/{len(STEPS)}: {step['title']}"))
-        if already:
-            print(green("  (already marked as done)"))
-        print()
+    while True:
+        step = STEPS[cursor]
+        render(STEPS, status, cursor)
+        print_menu_chrome(step, status, cursor, len(STEPS))
 
-        if not auto:
-            choice = ask(
-                "  [↵]=run  s=skip  a=run all  q=quit  › ",
-                choices=("", "s", "a", "q"),
-                default="s" if already else "",
-            )
-            if choice == "q":
-                if ask_yes("  Really quit the setup?", default=False):
-                    break
+        action = read_menu_action()
+        if action in ("up", "down"):
+            cursor = move_cursor(cursor, action, len(STEPS))
+            continue
+        if action == "quit":
+            if ask_yes("  Really quit the setup?", default=False):
+                break
+            continue
+        if action == "fresh":
+            print(yellow("  This clears the saved checklist only."))
+            print(yellow("  ~/duck_config.json is not changed."))
+            if ask_yes("  Mark every step as not done?", default=False):
+                fresh_start(status, done_keys)
+                cursor = 0
+                ctx["needs_reboot"] = False
+            continue
+        if action == "skip":
+            cursor = apply_skip(status, cursor)
+            continue
+        if action in ("run", "all"):
+            if needs_rerun_confirm(status, step["key"], action):
+                print(yellow(f"  '{step['title']}' already passed."))
+                if not ask_yes("  Run it again?", default=False):
+                    continue
+            indexes = steps_to_run(cursor, status, action)
+            if not indexes:
+                print(yellow(
+                    "  Every step from here already passed. "
+                    "Enter re-runs the highlighted one."))
+                pause()
                 continue
-            if choice == "s":
-                status[step["key"]] = "skipped"
-                i += 1
-                continue
-            if choice == "a":
-                auto = True
-
-        print()
-        try:
-            ok, note = step["run"](ctx)
-        except Exception as e:  # noqa: BLE001 — never let one step crash the wizard
-            ok, note = False, f"unexpected error: {e}"
-        status[step["key"]] = "done" if ok else "failed"
-        if ok:
-            done_keys.add(step["key"])
-            save_state(done_keys)
-            print(green(f"\n  ✓ {step['title']} — {note}"))
-        else:
-            print(red(f"\n  ✗ {step['title']} — {note}"))
-            print(dim("    (you can re-run this step later)"))
-        pause()
-        i += 1
+            last = run_steps(indexes, status, done_keys, ctx)
+            if last is not None:
+                cursor = next_cursor(last, len(STEPS))
+            continue
+        if not sys.stdin.isatty():
+            print(yellow("  use up/down, Enter, s, a, f or q"))
+            pause()
 
     final_summary(status, ctx)
 
