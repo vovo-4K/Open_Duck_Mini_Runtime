@@ -44,6 +44,24 @@ def test_report_accuracy_is_the_low_two_bits():
     assert d.report_accuracy(None) is None
 
 
+def test_time_prefix_is_skipped_and_the_sensor_report_kept():
+    # Health check died on KeyError: 123. The cargo from the duck is 15 bytes:
+    # 0x7B plus four time bytes, then a 10-byte accelerometer report (0x01).
+    cargo = bytes.fromhex("7B05000000010B0200CE00800928FF")
+    lengths = {0x01: 10, 0x02: 10}
+    found = list(d.sensor_reports(cargo, lengths.__getitem__))
+    assert [report_id for report_id, _body in found] == [0x01]
+    assert found[0][1][0] == 0x01
+
+    gyro = bytes.fromhex("7B00000000") + bytes([0x02]) + bytes(9)
+    found = list(d.sensor_reports(gyro, lengths.__getitem__))
+    assert [report_id for report_id, _body in found] == [0x02]
+
+    # An id with no length stops the walk instead of raising.
+    found = list(d.sensor_reports(bytes([0x55, 0x01]), lengths.__getitem__))
+    assert found == []
+
+
 def test_accuracy_hook_keeps_gyro_and_accel_only():
     seen = []
 
@@ -86,6 +104,24 @@ def test_wait_for_gyro_accel_needs_both_at_3():
 
     d.wait_for_gyro_accel(read, pause_s=0)
     assert n["i"] == 2
+
+
+def test_bno085_accel_medium_is_ready_and_must_hold():
+    assert d.Bno085Device.calibration_targets(None) == (3, 2)
+    assert d.Bno085Device.calibration_stable_s(None) == 3.0
+    # The reading that hung on the duck: gyro already 3, accel stuck at 2.
+    times = iter([0.0, 0.0, 1.0, 3.0])
+    n = {"i": 0}
+
+    def read():
+        n["i"] += 1
+        return 3, 2, "[saved on the chip, mag ignored]"
+
+    d.wait_for_gyro_accel(
+        read, pause_s=0, gyro_ready=3, accel_ready=2, stable_s=3.0,
+        clock=lambda: next(times),
+    )
+    assert n["i"] == 3
 
 
 def test_run_calibration_saves_then_exits():
@@ -144,6 +180,65 @@ def test_reader_keeps_the_device_frame_and_then_trims():
     assert np.allclose(sample["accelero"], apply_trim(accel, imu.pitch_trim, imu.roll_trim))
     # The device already speaks the duck frame. A second remap would flip these.
     assert not np.allclose(sample["gyro"], d.duck_frame(gyro, True))
+
+
+def test_imu_link_warning_is_throttled_and_reports_recovery():
+    times = [0.0]
+    lines = []
+    diag = raw_imu.ImuDiag(
+        warn_every_s=5.0, empty_warn_s=0.5,
+        clock=lambda: times[0], warn=lines.append,
+    )
+    diag.note_exception(OSError("remote I/O error"))
+    diag.note_exception(OSError("remote I/O error"))
+    assert len(lines) == 1
+    assert "remote I/O error" in lines[0]
+    assert diag.comm_errors == 2
+    times[0] = 5.0
+    diag.note_exception(OSError("remote I/O error"))
+    assert len(lines) == 2
+    times[0] = 6.0
+    diag.note_sample()
+    assert "recovered" in lines[-1]
+    assert diag.public()["failing"] is False
+    assert diag.public()["comm_errors"] == 3
+    # A different message is not already in the log, so it is not held back.
+    times[0] = 6.1
+    diag.note_exception(OSError("remote I/O error"))
+    diag.note_exception(OSError("Errno 121"))
+    assert "Errno 121" in lines[-1]
+    n = len(lines)
+    times[0] = 6.2
+    diag.note_exception(OSError("Errno 121"))
+    assert len(lines) == n
+
+
+def test_imu_link_warns_once_when_samples_stay_missing():
+    times = [0.0]
+    lines = []
+    diag = raw_imu.ImuDiag(
+        warn_every_s=5.0, empty_warn_s=0.5,
+        clock=lambda: times[0], warn=lines.append,
+    )
+    diag.note_empty()
+    times[0] = 0.2
+    diag.note_empty()
+    assert lines == []
+    times[0] = 0.5
+    diag.note_empty()
+    diag.note_empty()
+    assert len(lines) == 1
+    assert "no sample" in lines[0]
+    assert diag.public()["failing"] is True
+    assert diag.public()["comm_errors"] == 1
+    times[0] = 6.0
+    diag.note_empty()
+    assert len(lines) == 2
+    assert diag.comm_errors == 1
+    diag.note_sample()
+    assert diag.public()["failing"] is False
+    diag.reset()
+    assert diag.public() == {"comm_errors": 0, "last_error": "", "failing": False}
 
 
 def test_reader_drops_an_impossible_sample():

@@ -351,6 +351,7 @@ def step_imu_cal(ctx):
     if kind == "bno085":
         print("\n  The BNO085 calibrates gyro and accel on the chip.")
         print("  Hold still for the gyro, then a few stable poses for the accel.")
+        print("  Accel medium (2) is enough; high (3) rarely appears.")
         print("  The profile is saved on the chip, not in imu_calib_data.pkl.\n")
     else:
         print("\n  Now the calibration (hold the gyro still, ~6 accel orientations).")

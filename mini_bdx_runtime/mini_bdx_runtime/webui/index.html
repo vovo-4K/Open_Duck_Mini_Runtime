@@ -1018,10 +1018,11 @@ function paneHealth(s){
         <div class="logs" id="logList"><div class="thint">Loading…</div></div>
         <button class="btn treset" id="logRefresh">↺ REFRESH THE LIST</button></details></div>
     <div class="tsec"><span class="lbl">Control loop</span>
-      <div class="sub">The walk needs a fresh step every 20 ms. Late steps make a good policy stumble.</div>
+      <div class="sub">The walk needs a fresh step every 20 ms. Late steps make a good policy stumble. The IMU link line warns when the motion sensor stops answering.</div>
       <div class="kv"><span>Late steps, last minute</span><b id="lhLate">–</b>
         <span>Slowest step</span><b id="lhWorst">–</b>
         <span>Failed servo reads</span><b id="lhFail">–</b>
+        <span>IMU link</span><b id="lhImuLink">–</b>
         <span>Steps on an old sensor reading</span><b id="lhImu">–</b></div>
       <button class="btn treset" data-act="safety:reset_peaks">↺ CLEAR THE COUNTERS</button></div>
     <div class="tsec"><span class="lbl">Servo supply at rest</span>
@@ -1365,6 +1366,12 @@ function updateTuneLive(s){
     setTxt("lhLate",(lh.late_pct||0).toFixed(1)+" %", lh.late_pct>5?"bad":lh.late_pct>1?"warn":"good");
     setTxt("lhWorst",(lh.worst_ms||0).toFixed(0)+" ms", lh.worst_ms>60?"bad":lh.worst_ms>30?"warn":"");
     setTxt("lhFail",String(lh.read_failures||0), lh.read_failures>0?"warn":"");
+    const comm=lh.imu_comm_errors||0, err=lh.imu_last_error||"", failing=lh.imu_link_ok===false;
+    let linkText, linkCls;
+    if(failing){ linkText=(comm?comm+" error"+(comm===1?"":"s")+" · ":"")+(err||"link down"); linkCls="bad"; }
+    else if(comm){ linkText="ok · "+comm+" earlier"; linkCls="warn"; }
+    else { linkText="ok"; linkCls="good"; }
+    setTxt("lhImuLink", linkText, linkCls);
     const run=lh.imu_longest_repeat||0;
     const bad=lh.imu_glitches||0;
     setTxt("lhImu",(lh.imu_repeat_pct||0).toFixed(0)+" %, longest "+run+" in a row"+(bad?", "+bad+" bad dropped":""), run>5?"bad":run>2?"warn":"");
