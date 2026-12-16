@@ -182,6 +182,65 @@ def test_reader_keeps_the_device_frame_and_then_trims():
     assert not np.allclose(sample["gyro"], d.duck_frame(gyro, True))
 
 
+def test_imu_link_warning_is_throttled_and_reports_recovery():
+    times = [0.0]
+    lines = []
+    diag = raw_imu.ImuDiag(
+        warn_every_s=5.0, empty_warn_s=0.5,
+        clock=lambda: times[0], warn=lines.append,
+    )
+    diag.note_exception(OSError("remote I/O error"))
+    diag.note_exception(OSError("remote I/O error"))
+    assert len(lines) == 1
+    assert "remote I/O error" in lines[0]
+    assert diag.comm_errors == 2
+    times[0] = 5.0
+    diag.note_exception(OSError("remote I/O error"))
+    assert len(lines) == 2
+    times[0] = 6.0
+    diag.note_sample()
+    assert "recovered" in lines[-1]
+    assert diag.public()["failing"] is False
+    assert diag.public()["comm_errors"] == 3
+    # A different message is not already in the log, so it is not held back.
+    times[0] = 6.1
+    diag.note_exception(OSError("remote I/O error"))
+    diag.note_exception(OSError("Errno 121"))
+    assert "Errno 121" in lines[-1]
+    n = len(lines)
+    times[0] = 6.2
+    diag.note_exception(OSError("Errno 121"))
+    assert len(lines) == n
+
+
+def test_imu_link_warns_once_when_samples_stay_missing():
+    times = [0.0]
+    lines = []
+    diag = raw_imu.ImuDiag(
+        warn_every_s=5.0, empty_warn_s=0.5,
+        clock=lambda: times[0], warn=lines.append,
+    )
+    diag.note_empty()
+    times[0] = 0.2
+    diag.note_empty()
+    assert lines == []
+    times[0] = 0.5
+    diag.note_empty()
+    diag.note_empty()
+    assert len(lines) == 1
+    assert "no sample" in lines[0]
+    assert diag.public()["failing"] is True
+    assert diag.public()["comm_errors"] == 1
+    times[0] = 6.0
+    diag.note_empty()
+    assert len(lines) == 2
+    assert diag.comm_errors == 1
+    diag.note_sample()
+    assert diag.public()["failing"] is False
+    diag.reset()
+    assert diag.public() == {"comm_errors": 0, "last_error": "", "failing": False}
+
+
 def test_reader_drops_an_impossible_sample():
     imu = raw_imu.Imu(50, device=_Fixed([0.0, 0.0, 0.0], [0.0, 0.0, 9.8]))
     assert imu._publish_reading(np.array([0.1, 40.0, 0.0]), np.array([0.0, 0.0, 9.8])) is None

@@ -1042,6 +1042,9 @@ class RLWalk:
             if key == "reset_peaks":
                 self.reflex.reset_peaks()
                 self.loop_health.reset()
+                diag = getattr(self.imu, "diag", None)
+                if diag is not None:
+                    diag.reset()
             elif not self.reflex.set(key, value):
                 print(f"[reflex] ignoring bad setting {key}={value!r}")
         if "safety" in resets:
@@ -1119,6 +1122,17 @@ class RLWalk:
         if "recorder" in saves:
             self._save_async({"flight_recorder": dict(self.blackbox.cfg)})
 
+    def _imu_link_telemetry(self):
+        """IMU communication counters for the Health tab. A missing diag (tests)
+        reports a healthy link."""
+        diag = getattr(getattr(self, "imu", None), "diag", None)
+        info = diag.public() if diag is not None else {}
+        return {
+            "imu_comm_errors": int(info.get("comm_errors", 0)),
+            "imu_last_error": info.get("last_error", ""),
+            "imu_link_ok": not info.get("failing", False),
+        }
+
     def _suite_telemetry(self, now):
         """The extra /api/state entries of the stability suite."""
         gc = self.getup_cfg
@@ -1143,7 +1157,8 @@ class RLWalk:
             },
             "blackbox": self.blackbox.public(),
             "loop": dict(self.loop_health.public(),
-                         imu_glitches=int(getattr(self.imu, "glitches", 0) or 0)),
+                         imu_glitches=int(getattr(self.imu, "glitches", 0) or 0),
+                         **self._imu_link_telemetry()),
             "command_slew": self.shaper.public(),
             "rest": self.rest_pose.public(),
             "servo_voltages": dict(getattr(self.hwi, "servo_voltages", {}) or {}),
